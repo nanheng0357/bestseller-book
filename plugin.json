@@ -1,0 +1,12 @@
+{
+  "name": "bestseller-book",
+  "displayName": "非虚构畅销书创作工坊",
+  "version": "2.0.0",
+  "description": "非虚构图书从选题立项、书名查重、大纲、样章、写作简报、全稿、审稿去 AI 味到交付 DOCX/EPUB/精装 HTML 电子书与 PDF 排版源文件的双版本创作插件（含 V1 与 V2）。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "写一本书：我想写一本面向普通人的非虚构畅销书，请启动版本选择门",
+    "用畅销书 V2 版本启动新书选题立项，主题是职场中年人的自我重建",
+    "对已有书稿 drafts/ 目录运行审稿检查，并打包 DOCX、EPUB 与精装 HTML 电子书"
+  ]
+}

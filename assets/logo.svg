@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="非虚构畅销书创作工坊图标">
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="#18222F"/>
+  <rect x="46" y="42" width="142" height="172" rx="14" fill="#F6F1E7"/>
+  <rect x="46" y="42" width="26" height="172" rx="8" fill="#C9943B"/>
+  <rect x="92" y="76" width="76" height="12" rx="6" fill="#2A3B4D"/>
+  <rect x="92" y="102" width="58" height="10" rx="5" fill="#6F7D8C"/>
+  <rect x="92" y="124" width="68" height="10" rx="5" fill="#6F7D8C"/>
+  <path d="M168 158 L214 112 L228 126 L182 172 L162 178 Z" fill="#E3B35A" stroke="#18222F" stroke-width="5" stroke-linejoin="round"/>
+  <circle cx="196" cy="186" r="24" fill="#29C5AD" stroke="#18222F" stroke-width="5"/>
+  <path d="M186 186 L193 193 L207 178" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

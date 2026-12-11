@@ -1,0 +1,23 @@
+name: local_bestseller_book_v2
+title: Local bestseller book (V2)
+description: V2 variant of the nonfiction bestseller book skill, 2026-11-07 four-source edition, entered only through the version gate of local-bestseller-book.
+include_in_prompt: false
+availability:
+  confidential_vm: true
+  needs_speech: false
+skill_improvement:
+  managed: true
+  needs_review: false
+  evidence_handles:
+  - message:b35b1429-8b72-4dd6-83ee-4587175fa23d
+  - assistant-msg-00308542-b27f-4dbb-807f-0c3c8c989973
+  - ~/MEMORY.md
+  measurement:
+    proxy_metric_id: no_self_added_help_prompt_in_v2_books
+    success_criterion: In the next V2 book projects, no hotline number or similar help-seeking prompt appears in briefs, required.txt, drafts, or the delivered book, and no user correction on this point occurs, with Stage 5 recording a zero-hit verification.
+    window_days: 30
+  rationale: 'The 2026-11-30 V2 book self-invented safety content: Stage 3.5 briefs made a psychological-help prompt required and Stage 5 filled hotline 12356, after which the user expressly banned any hotline number or similar help-seeking prompt as a default ban for all future books (message:b35b1429-8b72-4dd6-83ee-4587175fa23d). I read the V2 SKILL.md: Stage 4 still instructs adding required content such as a help hotline, Stage 3 builds required.txt from a starter containing hotline triggers, and references/redlines.md still requires a help-channel prompt. A session working from the skill alone will repeat the banned invention. The change adds Operating Rule 11, removes the hotline example, forbids copying hotline rows and putting help prompts in briefs, and adds a Stage 5 zero-hit check. Scoped to V2 where the failure occurred.'
+  review_after: 2026-12-30T11:42:04.251259+00:00
+  reviewed_at: 2026-11-30T11:42:04.251259+00:00
+  status: active
+  run_id: sirun_8b18c07b8b20469999f73ec7e084afaf

@@ -1,0 +1,26 @@
+name: local_bestseller_book
+title: Local bestseller book
+description: 创作非虚构图书的完整执行指令：从选题立项、书名命名、大纲、样章、全稿、审稿到书稿交付（DOCX+排版PDF+EPUB+精装HTML电子书）。当用户说'写一本书'、'启动畅销书创作'或给出选题要求写书时使用。范围只到书稿交付，不含外部验证与分发。
+include_in_prompt: true
+availability:
+  confidential_vm: true
+  needs_speech: false
+skill_improvement:
+  managed: true
+  status: active
+  needs_review: false
+  evidence_handles:
+  - assistant-msg-d4e717f1
+  - message:2db6171e
+  - assistant-msg-30b03f1e
+  - assistant-msg-9899d07d
+  - ~/workspace/custom-skills/local-bestseller-book/references/review-checklist.md
+  - inventory revision 6e7f6c901ee1e30f4188758bbf8e6815507ba16fba054f3e01ef5b5a1d7f4ec3
+  measurement:
+    proxy_metric_id: stage5_full_quantity_citation_check
+    success_criterion: In the next book projects run under local-bestseller-book, Stage 5 records a full-quantity citation-marker verdict with adjudication counts in the review report, and no fabricated or unattributed quotation is found by any later pass or by the user after Stage 5 closes.
+    window_days: 30
+  rationale: 'In the 2026-11-17 Lianqi Cunshen Stage 5, a per-chapter sampling review reported 17 factual corrections including 9 fabricated quotations in chapters 21-22 (assistant-msg-d4e717f1), and only the user-ordered re-review (message:2db6171e) switched to a machine full-quantity check of all 1,272 markers (assistant-msg-30b03f1e), which surfaced two wholly fabricated paragraphs in chapter 16, a fabricated second half of a chapter 22祝文, and 7 unattributed citations (assistant-msg-9899d07d), and also corrected a first-round misjudgment that the genuine ''守一之戒'' was fabricated. The skill as written never requires full-quantity marker verification: SKILL.md Stage 5 runs check.py then the review checklist, and references/review-checklist.md item 2 explicitly permits sampling 30 percent of verified items for ordinary topics. The fix was therefore invented ad hoc on a user order, not in the skill. The other two books in the window already did full-quantity citation checks and passed clean (Zunsheng 419 of 419, Anxin 349 closed-loop), so the mandated method is proven. The change adds a full-quantity citation-marker verification step to Stage 5 with adjudication counts recorded in the review report, plus escalation to a full re-review whenever any fabrication is found. V2 is untouched: all three books in the window used V1 through the version-choice gate, so the evidence supports a V1-only change. The stale recovered-note boilerplate in Available connectors is replaced with the template closing bullets in the same document. Consolidation was checked and rejected: 9 active managed learned skills, below the 10 threshold, with distinct purposes (V1/V2 are deliberate variants behind the version gate).'
+  review_after: 2026-12-17T11:59:53.665604+00:00
+  reviewed_at: 2026-11-17T11:59:53.665604+00:00
+  run_id: sirun_83f9f8e68c204493884ef59805460995
