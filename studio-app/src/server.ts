@@ -1319,6 +1319,48 @@ async function generateThumbnailsBatch(imagePaths: string[], maxSide: number): P
   return {};
 }
 
+async function listDirInfo(targetDir?: string) {
+  const drives: string[] = [];
+  if (process.platform === 'win32') {
+    for (const letter of 'CDEFGHIJKL'.split('')) {
+      const dp = `${letter}:\\`;
+      if (await isDir(dp)) drives.push(dp);
+    }
+  } else {
+    drives.push('/');
+  }
+
+  const fallback = process.cwd();
+  const current = targetDir?.trim() ? path.resolve(targetDir.trim()) : fallback;
+  const validCurrent = (await isDir(current)) ? current : fallback;
+  const parent = path.dirname(validCurrent);
+  const parentDir = parent !== validCurrent ? parent : null;
+
+  const subdirs: Array<{ name: string; path: string; isBook: boolean }> = [];
+  try {
+    const entries = await fs.readdir(validCurrent, { withFileTypes: true });
+    for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
+      if (!ent.isDirectory()) continue;
+      if (ent.name.startsWith('.') || ent.name === 'node_modules' || ent.name === '$RECYCLE.BIN' || ent.name === 'System Volume Information') continue;
+      const full = path.join(validCurrent, ent.name);
+      subdirs.push({
+        name: ent.name,
+        path: full,
+        isBook: await isBookProjectDir(full),
+      });
+    }
+  } catch {
+    // 忽略无权限目录
+  }
+
+  return {
+    currentDir: validCurrent,
+    parentDir,
+    drives,
+    subdirs: subdirs.slice(0, 80),
+  };
+}
+
 server.registerTool(
   'browse_dirs',
   {
@@ -1330,46 +1372,42 @@ server.registerTool(
     _meta: { ui: { visibility: ['app'] } },
   },
   async ({ target_dir }) => {
-    const drives: string[] = [];
-    if (process.platform === 'win32') {
-      for (const letter of 'CDEFGHIJKL'.split('')) {
-        const dp = `${letter}:\\`;
-        if (await isDir(dp)) drives.push(dp);
-      }
-    } else {
-      drives.push('/');
-    }
-
-    const fallback = process.cwd();
-    const current = target_dir?.trim() ? path.resolve(target_dir.trim()) : fallback;
-    const validCurrent = (await isDir(current)) ? current : fallback;
-    const parent = path.dirname(validCurrent);
-    const parentDir = parent !== validCurrent ? parent : null;
-
-    const subdirs: Array<{ name: string; path: string; isBook: boolean }> = [];
-    try {
-      const entries = await fs.readdir(validCurrent, { withFileTypes: true });
-      for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
-        if (!ent.isDirectory()) continue;
-        if (ent.name.startsWith('.') || ent.name === 'node_modules' || ent.name === '$RECYCLE.BIN' || ent.name === 'System Volume Information') continue;
-        const full = path.join(validCurrent, ent.name);
-        subdirs.push({
-          name: ent.name,
-          path: full,
-          isBook: await isBookProjectDir(full),
-        });
-      }
-    } catch {
-      // 忽略无权限目录
-    }
-
+    const info = await listDirInfo(target_dir);
     return {
-      content: [{ type: 'text', text: `当前目录 ${validCurrent}，含 ${subdirs.length} 个子文件夹` }],
+      content: [{ type: 'text', text: `当前目录 ${info.currentDir}，含 ${info.subdirs.length} 个子文件夹` }],
+      structuredContent: info,
+    };
+  },
+);
+
+server.registerTool(
+  'create_dir',
+  {
+    title: '新建本地文件夹',
+    description: '仅供 UI 调用：在指定父目录下创建新文件夹并返回最新目录列表',
+    inputSchema: {
+      parent_dir: z.string().min(1),
+      folder_name: z.string().min(1),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ parent_dir, folder_name }) => {
+    const cleanName = folder_name.trim();
+    if (!cleanName || /[\\/:*?"<>|]/.test(cleanName) || cleanName === '.' || cleanName === '..') {
+      throw new Error(`文件夹名称不合法: ${folder_name}`);
+    }
+    const parentResolved = path.resolve(parent_dir);
+    if (!(await isDir(parentResolved))) {
+      throw new Error(`父目录不存在: ${parentResolved}`);
+    }
+    const targetPath = path.join(parentResolved, cleanName);
+    await fs.mkdir(targetPath, { recursive: true });
+    const info = await listDirInfo(targetPath);
+    return {
+      content: [{ type: 'text', text: `已新建文件夹 ${targetPath}` }],
       structuredContent: {
-        currentDir: validCurrent,
-        parentDir,
-        drives,
-        subdirs: subdirs.slice(0, 80),
+        createdDir: targetPath,
+        ...info,
       },
     };
   },

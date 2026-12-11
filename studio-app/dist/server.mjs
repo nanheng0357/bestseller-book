@@ -1103,6 +1103,43 @@ async function generateThumbnailsBatch(imagePaths, maxSide) {
   }
   return {};
 }
+async function listDirInfo(targetDir) {
+  const drives = [];
+  if (process.platform === "win32") {
+    for (const letter of "CDEFGHIJKL".split("")) {
+      const dp = `${letter}:\\`;
+      if (await isDir(dp)) drives.push(dp);
+    }
+  } else {
+    drives.push("/");
+  }
+  const fallback = process.cwd();
+  const current = targetDir?.trim() ? path.resolve(targetDir.trim()) : fallback;
+  const validCurrent = await isDir(current) ? current : fallback;
+  const parent = path.dirname(validCurrent);
+  const parentDir = parent !== validCurrent ? parent : null;
+  const subdirs = [];
+  try {
+    const entries = await fs.readdir(validCurrent, { withFileTypes: true });
+    for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))) {
+      if (!ent.isDirectory()) continue;
+      if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "$RECYCLE.BIN" || ent.name === "System Volume Information") continue;
+      const full = path.join(validCurrent, ent.name);
+      subdirs.push({
+        name: ent.name,
+        path: full,
+        isBook: await isBookProjectDir(full)
+      });
+    }
+  } catch {
+  }
+  return {
+    currentDir: validCurrent,
+    parentDir,
+    drives,
+    subdirs: subdirs.slice(0, 80)
+  };
+}
 server.registerTool(
   "browse_dirs",
   {
@@ -1114,42 +1151,41 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ target_dir }) => {
-    const drives = [];
-    if (process.platform === "win32") {
-      for (const letter of "CDEFGHIJKL".split("")) {
-        const dp = `${letter}:\\`;
-        if (await isDir(dp)) drives.push(dp);
-      }
-    } else {
-      drives.push("/");
-    }
-    const fallback = process.cwd();
-    const current = target_dir?.trim() ? path.resolve(target_dir.trim()) : fallback;
-    const validCurrent = await isDir(current) ? current : fallback;
-    const parent = path.dirname(validCurrent);
-    const parentDir = parent !== validCurrent ? parent : null;
-    const subdirs = [];
-    try {
-      const entries = await fs.readdir(validCurrent, { withFileTypes: true });
-      for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))) {
-        if (!ent.isDirectory()) continue;
-        if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "$RECYCLE.BIN" || ent.name === "System Volume Information") continue;
-        const full = path.join(validCurrent, ent.name);
-        subdirs.push({
-          name: ent.name,
-          path: full,
-          isBook: await isBookProjectDir(full)
-        });
-      }
-    } catch {
-    }
+    const info = await listDirInfo(target_dir);
     return {
-      content: [{ type: "text", text: `\u5F53\u524D\u76EE\u5F55 ${validCurrent}\uFF0C\u542B ${subdirs.length} \u4E2A\u5B50\u6587\u4EF6\u5939` }],
+      content: [{ type: "text", text: `\u5F53\u524D\u76EE\u5F55 ${info.currentDir}\uFF0C\u542B ${info.subdirs.length} \u4E2A\u5B50\u6587\u4EF6\u5939` }],
+      structuredContent: info
+    };
+  }
+);
+server.registerTool(
+  "create_dir",
+  {
+    title: "\u65B0\u5EFA\u672C\u5730\u6587\u4EF6\u5939",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u5728\u6307\u5B9A\u7236\u76EE\u5F55\u4E0B\u521B\u5EFA\u65B0\u6587\u4EF6\u5939\u5E76\u8FD4\u56DE\u6700\u65B0\u76EE\u5F55\u5217\u8868",
+    inputSchema: {
+      parent_dir: z.string().min(1),
+      folder_name: z.string().min(1)
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ parent_dir, folder_name }) => {
+    const cleanName = folder_name.trim();
+    if (!cleanName || /[\\/:*?"<>|]/.test(cleanName) || cleanName === "." || cleanName === "..") {
+      throw new Error(`\u6587\u4EF6\u5939\u540D\u79F0\u4E0D\u5408\u6CD5: ${folder_name}`);
+    }
+    const parentResolved = path.resolve(parent_dir);
+    if (!await isDir(parentResolved)) {
+      throw new Error(`\u7236\u76EE\u5F55\u4E0D\u5B58\u5728: ${parentResolved}`);
+    }
+    const targetPath = path.join(parentResolved, cleanName);
+    await fs.mkdir(targetPath, { recursive: true });
+    const info = await listDirInfo(targetPath);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u65B0\u5EFA\u6587\u4EF6\u5939 ${targetPath}` }],
       structuredContent: {
-        currentDir: validCurrent,
-        parentDir,
-        drives,
-        subdirs: subdirs.slice(0, 80)
+        createdDir: targetPath,
+        ...info
       }
     };
   }

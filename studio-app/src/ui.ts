@@ -534,6 +534,7 @@ function openNewBookWizard() {
   let folderName = `book-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
   let folderEdited = false;
   let browserOpen = false;
+  let mkdirOpen = false;
   let dirState: { currentDir: string; parentDir: string | null; drives: string[]; subdirs: Array<{ name: string; path: string; isBook: boolean }> } | null = null;
 
   const joinPath = (base: string, sub: string) => {
@@ -572,11 +573,11 @@ function openNewBookWizard() {
       </div>
 
       <div class="field">
-        <label>3. 选择项目存放目录（选定基准文件夹 + 新建项目子文件夹名，自动生成完整路径）</label>
+        <label>3. 选择项目存放目录（选定基准文件夹 + 新建子文件夹名；提交时自动创建目录）</label>
         <div class="project-bar">
           <input id="wizBaseDir" class="input input-path" type="text" value="${escapeHtml(currentBaseDir)}" title="上级基准目录" />
-          <input id="wizFolderName" class="input" type="text" value="${escapeHtml(folderName)}" style="width:170px;" placeholder="新书文件夹名" />
-          <button id="wizToggleBrowse" class="btn" type="button">浏览目录</button>
+          <input id="wizFolderName" class="input" type="text" value="${escapeHtml(folderName)}" style="width:170px;" placeholder="新书文件夹名(可留空)" />
+          <button id="wizToggleBrowse" class="btn" type="button">浏览/新建目录</button>
         </div>
         <div style="font-size:11px; color:var(--color-text-secondary); margin-top:2px;">
           将初始化至：<code id="wizFullPreview">${escapeHtml(joinPath(currentBaseDir, folderName))}</code>
@@ -642,8 +643,22 @@ function openNewBookWizard() {
           ${ds.drives.map((d) => `<button class="dir-chip" data-nav-dir="${escapeHtml(d)}" type="button">${escapeHtml(d)}</button>`).join('')}
           ${ds.parentDir ? `<button class="dir-chip" data-nav-dir="${escapeHtml(ds.parentDir)}" type="button">↑ 上一级</button>` : ''}
         </div>
-        <button id="wizUseCurDir" class="btn btn-primary" type="button" style="min-height:24px; padding:2px 8px;">选定当前目录</button>
+        <div class="controls">
+          <button id="wizMkdirToggle" class="btn" type="button" style="min-height:24px; padding:2px 8px;">+ 新建文件夹</button>
+          <button id="wizUseCurDir" class="btn btn-primary" type="button" style="min-height:24px; padding:2px 8px;">选定当前目录</button>
+        </div>
       </div>
+      ${
+        mkdirOpen
+          ? `
+        <div class="project-bar" style="margin-top:2px;">
+          <input id="wizNewFolderInput" class="input" type="text" style="flex:1 1 160px;" placeholder="输入要在当前目录新建的文件夹名称" />
+          <button id="wizMkdirSubmit" class="btn btn-primary" type="button" style="min-height:26px; padding:3px 9px;">创建并进入</button>
+          <button id="wizMkdirCancel" class="btn" type="button" style="min-height:26px; padding:3px 9px;">取消</button>
+        </div>
+      `
+          : ''
+      }
       <div style="font-size:11px; color:var(--color-text-secondary); word-break:break-all;">当前：<code>${escapeHtml(ds.currentDir)}</code></div>
       <div class="dir-list">
         ${
@@ -664,6 +679,49 @@ function openNewBookWizard() {
     box.querySelectorAll<HTMLButtonElement>('[data-nav-dir]').forEach((btn) => {
       btn.addEventListener('click', () => loadDirListing(btn.dataset.navDir || ''));
     });
+    el('wizMkdirToggle').addEventListener('click', () => {
+      mkdirOpen = !mkdirOpen;
+      renderDirBrowser();
+      if (mkdirOpen) {
+        const inp = document.getElementById('wizNewFolderInput') as HTMLInputElement | null;
+        if (inp) inp.focus();
+      }
+    });
+    if (mkdirOpen) {
+      el('wizMkdirCancel').addEventListener('click', () => {
+        mkdirOpen = false;
+        renderDirBrowser();
+      });
+      el('wizMkdirSubmit').addEventListener('click', async () => {
+        const name = el<HTMLInputElement>('wizNewFolderInput').value.trim();
+        if (!name) {
+          showBanner('请输入要新建的文件夹名称。');
+          return;
+        }
+        try {
+          const res = await app.callServerTool({
+            name: 'create_dir',
+            arguments: { parent_dir: ds.currentDir, folder_name: name },
+          });
+          const sc = res.structuredContent as (typeof dirState & { createdDir?: string }) | undefined;
+          if (sc) {
+            dirState = {
+              currentDir: sc.currentDir,
+              parentDir: sc.parentDir,
+              drives: sc.drives,
+              subdirs: sc.subdirs,
+            };
+            mkdirOpen = false;
+            el<HTMLInputElement>('wizBaseDir').value = sc.currentDir;
+            syncPreview();
+            renderDirBrowser();
+            showBanner(`已新建并进入目录：${sc.currentDir}`);
+          }
+        } catch (err) {
+          showBanner(`新建文件夹失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
+    }
     el('wizUseCurDir').addEventListener('click', () => {
       el<HTMLInputElement>('wizBaseDir').value = ds.currentDir;
       syncPreview();
