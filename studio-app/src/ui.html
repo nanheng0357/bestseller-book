@@ -242,8 +242,62 @@
     }
     .select { max-width: 240px; }
     .input-path {
-      flex: 1 1 210px;
+      width: 100%;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .project-bar .input-path {
+      flex: 1 1 210px;
+      width: auto;
+    }
+    .textarea-brief {
+      width: 100%;
+      min-height: 108px;
+      background: var(--color-background-secondary, #f7f8fa);
+      color: var(--color-text-primary, #1f2328);
+      border: 1px solid var(--color-border-primary, #d0d7de);
+      border-radius: var(--radius-md);
+      padding: 9px 11px;
+      font-family: inherit;
+      font-size: 13px;
+      line-height: 1.6;
+      resize: vertical;
+    }
+    .textarea-brief:focus-visible {
+      outline: 2px solid var(--copper);
+      outline-offset: 1px;
+    }
+    .dir-browser {
+      border: 1px solid var(--color-border-primary, #d8dde6);
+      border-radius: var(--radius-md);
+      background: var(--color-background-secondary, #f7f8fa);
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      animation: drawerExpand 160ms var(--ease);
+    }
+    .dir-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      max-height: 136px;
+      overflow-y: auto;
+    }
+    .dir-chip {
+      border: 1px solid var(--color-border-primary, #d0d7de);
+      background: var(--color-background-primary, #ffffff);
+      color: var(--color-text-primary, #1f2328);
+      border-radius: var(--radius-sm);
+      padding: 4px 8px;
+      font-size: 11px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .dir-chip:hover {
+      border-color: var(--copper);
+      background: var(--copper-soft);
     }
 
     /* Toast 提示 */
@@ -763,6 +817,223 @@
 
     .hidden { display: none !important; }
 
+    /* 模态框与工作台内嵌编辑器 */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 9000;
+      background: rgba(15, 20, 28, 0.56);
+      backdrop-filter: blur(2px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+      animation: panelReveal 150ms var(--ease);
+    }
+    .modal-dialog {
+      width: 100%;
+      max-width: 720px;
+      max-height: 90vh;
+      background: var(--color-background-primary, #ffffff);
+      color: var(--color-text-primary, #1f2328);
+      border: 1px solid var(--color-border-primary, #d8dde6);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--color-border-primary, #e2e5ea);
+      background: var(--color-background-secondary, #f7f8fa);
+    }
+    .modal-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .modal-foot {
+      padding: 10px 16px;
+      border-top: 1px solid var(--color-border-primary, #e2e5ea);
+      background: var(--color-background-secondary, #f7f8fa);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .textarea {
+      width: 100%;
+      min-height: 280px;
+      background: var(--color-background-secondary, #f7f8fa);
+      color: var(--color-text-primary, #1f2328);
+      border: 1px solid var(--color-border-primary, #d0d7de);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      resize: vertical;
+    }
+    .ver-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .ver-card {
+      border: 1px solid var(--color-border-primary, #d8dde6);
+      background: var(--color-background-secondary, #f7f8fa);
+      border-radius: var(--radius-md);
+      padding: 10px;
+      text-align: left;
+      cursor: pointer;
+      color: inherit;
+      transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
+    }
+    .ver-card.selected {
+      border-color: var(--copper);
+      background: var(--copper-soft);
+      box-shadow: 0 0 0 1px var(--copper-ring);
+    }
+
+    /* 封面与插图设计工作台 */
+    .cover-studio {
+      display: grid;
+      grid-template-columns: 230px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    .cover-mockup {
+      width: 220px;
+      aspect-ratio: 3 / 4;
+      background: #ffffff;
+      color: #202020;
+      border: 1px solid var(--color-border-primary, #d8dde6);
+      border-radius: 6px;
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
+      margin: 0 auto;
+    }
+    .cover-art-layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .cover-fade {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, rgba(255,255,255,0) 42%, rgba(255,255,255,0.88) 62%, #ffffff 74%);
+    }
+    .cover-right-col {
+      position: absolute;
+      top: 14px;
+      right: 12px;
+      bottom: 14px;
+      width: 38%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      text-align: center;
+      pointer-events: none;
+    }
+    .cover-vert-title {
+      writing-mode: vertical-rl;
+      font-family: "Source Han Serif SC", "Noto Serif SC", "Songti SC", serif;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: #202020;
+      line-height: 1.3;
+      max-height: 58%;
+      overflow: hidden;
+    }
+    .cover-vert-accent { color: #a77638; }
+    .cover-vert-sub {
+      writing-mode: vertical-rl;
+      font-size: 9px;
+      color: #56514b;
+      letter-spacing: 1px;
+      max-height: 54%;
+      overflow: hidden;
+    }
+    .cover-sp-bar {
+      border-left: 1.5px solid #a77638;
+      padding-left: 5px;
+      text-align: left;
+      font-size: 8.5px;
+      line-height: 1.35;
+      color: #514c45;
+      width: 100%;
+    }
+    .cover-author-tag {
+      font-size: 9px;
+      color: #56514b;
+      border-top: 1px solid #d8d1c8;
+      padding-top: 4px;
+      width: 100%;
+    }
+
+    .fig-gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 10px;
+    }
+    .fig-card {
+      background: var(--color-background-primary, #ffffff);
+      border: 1px solid var(--color-border-primary, #e2e5ea);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 150ms var(--ease);
+    }
+    .fig-card:hover { border-color: var(--copper-ring); }
+    .fig-thumb-box {
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #f5f3ef;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      cursor: pointer;
+      border-bottom: 1px solid var(--color-border-primary, #e2e5ea);
+    }
+    .fig-thumb-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .fig-body {
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 11px;
+      flex: 1;
+    }
+    .fig-name {
+      font-weight: 600;
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    @media (max-width: 720px) {
+      .cover-studio { grid-template-columns: 1fr; }
+      .ver-grid { grid-template-columns: 1fr; }
+    }
+
     /* 动画 */
     @keyframes panelReveal {
       from { opacity: 0; transform: translateY(4px); }
@@ -850,6 +1121,7 @@
         <button class="tab-btn" data-tab="chapters" type="button">章节与简报</button>
         <button class="tab-btn" data-tab="check" type="button">脚本审稿</button>
         <button class="tab-btn" data-tab="registries" type="button">登记簿 (sources / roster)</button>
+        <button class="tab-btn" data-tab="visuals" type="button">封面与插图设计</button>
         <button class="tab-btn" data-tab="deliver" type="button">Stage 6 交付中心</button>
       </div>
 
@@ -857,7 +1129,19 @@
       <div id="tab-chapters" class="tab-panel hidden"></div>
       <div id="tab-check" class="tab-panel hidden"></div>
       <div id="tab-registries" class="tab-panel hidden"></div>
+      <div id="tab-visuals" class="tab-panel hidden"></div>
       <div id="tab-deliver" class="tab-panel hidden"></div>
+    </div>
+  </div>
+
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <strong id="modalTitle">面板</strong>
+        <button id="modalClose" class="toast-close" type="button" aria-label="关闭弹窗">×</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFoot" class="modal-foot"></div>
     </div>
   </div>
 

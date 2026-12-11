@@ -400,6 +400,27 @@ async function buildProjectOverview(projectDir: string) {
     after: await readOptionalJson('tone-after.json'),
   };
 
+  const findStageFile = (pattern: RegExp) => {
+    const match = rootFiles.find((f) => pattern.test(f));
+    return match ? path.join(resolved, match) : null;
+  };
+  const stageFiles: Record<string, Array<{ label: string; path: string; exists: boolean }>> = {
+    '0': [{ label: '选题立项书', path: findStageFile(/选题|立项|topic/i) || path.join(resolved, 'topic-brief.md'), exists: artifacts.hasTopicBrief }],
+    '1': [{ label: '书名备选清单', path: findStageFile(/书名|naming|title/i) || path.join(resolved, 'naming-candidates.md'), exists: artifacts.hasTitleList }],
+    '2': [
+      { label: '目录与大纲', path: findStageFile(/大纲|目录|outline/i) || path.join(resolved, 'outline.md'), exists: artifacts.hasOutline },
+      { label: '理论框架说明书', path: path.join(resolved, 'framework.md'), exists: artifacts.hasFramework },
+    ],
+    '3': [{ label: '写作规范卡', path: findStageFile(/规范卡|style/i) || path.join(resolved, 'style-card.md'), exists: artifacts.hasStyleCard }],
+    '3.5': [{ label: '项目状态 (STATUS.md)', path: statusPath, exists: Boolean(statusRaw) }],
+    '4': [{ label: '项目状态 (STATUS.md)', path: statusPath, exists: Boolean(statusRaw) }],
+    '5': [{ label: '审稿报告', path: findStageFile(/审稿报告|review/i) || path.join(resolved, 'review-report.md'), exists: artifacts.hasReviewReport }],
+    '6': [
+      { label: '交付说明', path: findStageFile(/交付说明|delivery/i) || path.join(resolved, '交付说明.md'), exists: artifacts.hasDeliveryNote },
+      { label: 'PDF 排版源 (book_source.md)', path: path.join(resolved, 'book_source.md'), exists: rootFiles.includes('book_source.md') },
+    ],
+  };
+
   return {
     projectDir: resolved,
     projectName: statusParsed.project || path.basename(resolved),
@@ -411,6 +432,7 @@ async function buildProjectOverview(projectDir: string) {
       raw: statusRaw,
     },
     artifacts,
+    stageFiles,
     stats: {
       chapterCount: chapters.length,
       briefCount: briefMap.size,
@@ -664,6 +686,10 @@ async function buildDeliverable(params: {
   htmlPreset?: 'song' | 'magazine' | 'business' | 'warm';
   pageSize?: 'a4' | 'b5' | '16k';
   cover?: string;
+  coverArt?: string;
+  coverAccent?: string;
+  sellingPoints?: string;
+  coverLayout?: string;
   stripCites?: boolean;
   regenPdfMd?: boolean;
 }) {
@@ -764,6 +790,10 @@ async function buildDeliverable(params: {
       if (params.author) mdArgs.push('--author', params.author);
       if (params.slug) mdArgs.push('--slug', params.slug);
       if (coverPath) mdArgs.push('--cover', coverPath);
+      if (params.coverArt?.trim()) mdArgs.push('--cover-art', params.coverArt.trim());
+      if (params.coverAccent?.trim()) mdArgs.push('--cover-accent', params.coverAccent.trim());
+      if (params.sellingPoints?.trim()) mdArgs.push('--selling-points', params.sellingPoints.trim());
+      if (params.coverLayout?.trim()) mdArgs.push('--cover-layout', params.coverLayout.trim());
       if (stripFlag) mdArgs.push('--strip-cites');
       mdReady = await runStep('生成 PDF 排版源 Markdown', path.join(skillBinDir, 'make_pdf_md.py'), mdArgs, pdfMdPath);
     }
@@ -1173,6 +1203,10 @@ server.registerTool(
       html_preset: z.enum(['song', 'magazine', 'business', 'warm']).optional(),
       page_size: z.enum(['a4', 'b5', '16k']).optional(),
       cover: z.string().optional(),
+      cover_art: z.string().optional(),
+      cover_accent: z.string().optional(),
+      selling_points: z.string().optional(),
+      cover_layout: z.enum(['editorial', 'fullbleed']).optional(),
       strip_cites: z.boolean().optional(),
       regen_pdf_md: z.boolean().optional(),
     },
@@ -1195,6 +1229,10 @@ server.registerTool(
       htmlPreset: args.html_preset,
       pageSize: args.page_size,
       cover: args.cover,
+      coverArt: args.cover_art,
+      coverAccent: args.cover_accent,
+      sellingPoints: args.selling_points,
+      coverLayout: args.cover_layout,
       stripCites: args.strip_cites,
       regenPdfMd: args.regen_pdf_md,
     });
@@ -1209,6 +1247,593 @@ server.registerTool(
       structuredContent: {
         buildResult: result,
       },
+    };
+  },
+);
+
+/* ==================== 三期闭环：安全读写、立项、登记簿编辑与视觉资产 ==================== */
+function assertInsideProject(projectDir: string, targetPath: string): string {
+  const root = path.resolve(projectDir);
+  const resolvedTarget = path.isAbsolute(targetPath)
+    ? path.resolve(targetPath)
+    : path.resolve(root, targetPath);
+  const rel = path.relative(root, resolvedTarget);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`拒绝访问项目目录之外的路径: ${targetPath}`);
+  }
+  return resolvedTarget;
+}
+
+async function generateThumbnailsBatch(imagePaths: string[], maxSide: number): Promise<Record<string, { dataUrl?: string; width?: number; height?: number; error?: string }>> {
+  if (imagePaths.length === 0) return {};
+  const pyCode = [
+    'import base64, io, json, os, sys',
+    'from PIL import Image',
+    'payload = json.loads(sys.stdin.read())',
+    'max_side = int(payload["max_side"])',
+    'out = {}',
+    'for p in payload["paths"]:',
+    '    try:',
+    '        with Image.open(p) as im:',
+    '            w, h = im.size',
+    '            fmt = "PNG" if p.lower().endswith(".png") and im.mode in ("RGBA", "LA") else "JPEG"',
+    '            if fmt == "JPEG" and im.mode != "RGB":',
+    '                im = im.convert("RGB")',
+    '            im.thumbnail((max_side, max_side))',
+    '            buf = io.BytesIO()',
+    '            if fmt == "JPEG":',
+    '                im.save(buf, format="JPEG", quality=78, optimize=True)',
+    '                mime = "image/jpeg"',
+    '            else:',
+    '                im.save(buf, format="PNG", optimize=True)',
+    '                mime = "image/png"',
+    '            b64 = base64.b64encode(buf.getvalue()).decode("ascii")',
+    '            out[p] = {"width": w, "height": h, "dataUrl": f"data:{mime};base64,{b64}"}',
+    '    except Exception as e:',
+    '        out[p] = {"error": str(e)}',
+    'print(json.dumps(out, ensure_ascii=False))',
+  ].join('\n');
+
+  const res = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn('python', ['-c', pyCode], {
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
+    child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+    child.on('error', (err) => resolve({ code: 1, stdout: '', stderr: String(err) }));
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.stdin.write(JSON.stringify({ paths: imagePaths, max_side: maxSide }));
+    child.stdin.end();
+  });
+
+  if (res.code === 0 && res.stdout.trim()) {
+    try {
+      return JSON.parse(res.stdout) as Record<string, { dataUrl?: string; width?: number; height?: number; error?: string }>;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+server.registerTool(
+  'browse_dirs',
+  {
+    title: '浏览本地子目录',
+    description: '仅供 UI 调用：列举盘符或指定目录下的直属子文件夹，用于选择新书存放目录',
+    inputSchema: {
+      target_dir: z.string().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ target_dir }) => {
+    const drives: string[] = [];
+    if (process.platform === 'win32') {
+      for (const letter of 'CDEFGHIJKL'.split('')) {
+        const dp = `${letter}:\\`;
+        if (await isDir(dp)) drives.push(dp);
+      }
+    } else {
+      drives.push('/');
+    }
+
+    const fallback = process.cwd();
+    const current = target_dir?.trim() ? path.resolve(target_dir.trim()) : fallback;
+    const validCurrent = (await isDir(current)) ? current : fallback;
+    const parent = path.dirname(validCurrent);
+    const parentDir = parent !== validCurrent ? parent : null;
+
+    const subdirs: Array<{ name: string; path: string; isBook: boolean }> = [];
+    try {
+      const entries = await fs.readdir(validCurrent, { withFileTypes: true });
+      for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
+        if (!ent.isDirectory()) continue;
+        if (ent.name.startsWith('.') || ent.name === 'node_modules' || ent.name === '$RECYCLE.BIN' || ent.name === 'System Volume Information') continue;
+        const full = path.join(validCurrent, ent.name);
+        subdirs.push({
+          name: ent.name,
+          path: full,
+          isBook: await isBookProjectDir(full),
+        });
+      }
+    } catch {
+      // 忽略无权限目录
+    }
+
+    return {
+      content: [{ type: 'text', text: `当前目录 ${validCurrent}，含 ${subdirs.length} 个子文件夹` }],
+      structuredContent: {
+        currentDir: validCurrent,
+        parentDir,
+        drives,
+        subdirs: subdirs.slice(0, 80),
+      },
+    };
+  },
+);
+
+server.registerTool(
+  'init_book_project',
+  {
+    title: '初始化新书项目骨架',
+    description: '仅供 UI 调用：在工作台内创建新书目录、STATUS.md、立项草稿与初始词表',
+    inputSchema: {
+      project_dir: z.string().min(1),
+      version: z.enum(['v1', 'v2']).default('v2'),
+      brief: z.string().min(1),
+      title: z.string().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async (args) => {
+    const resolved = path.resolve(args.project_dir);
+    if (await exists(path.join(resolved, 'STATUS.md')) || await exists(path.join(resolved, 'drafts'))) {
+      throw new Error(`目标目录已包含书籍项目文件（STATUS.md 或 drafts/），请换一个目录名：${resolved}`);
+    }
+
+    await fs.mkdir(path.join(resolved, 'drafts', 'figs'), { recursive: true });
+    await fs.mkdir(path.join(resolved, 'briefs'), { recursive: true });
+
+    const briefClean = args.brief.trim();
+    const inferredTitle =
+      args.title?.trim() ||
+      briefClean.split(/[。！？\n]/)[0].trim().slice(0, 24) ||
+      path.basename(resolved);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const statusMd = [
+      `# 项目状态（STATUS.md）`,
+      ``,
+      `- 项目：${inferredTitle}`,
+      `- 当前阶段：Stage 0 选题立项（${args.version.toUpperCase()}）`,
+      `- 最后更新：${today} 在创作工坊初始化项目骨架`,
+      `- 已完成章节：暂无`,
+      `- 待返工事项：无`,
+      `- 阻塞问题：无`,
+      `- 待用户确认事项：Stage 0《选题立项书》待生成与确认`,
+      `- 下一步：根据用户核心设定完成读者画像、选题三问自检、3–5 本对标书拆解并输出 topic-brief.md`,
+      `- 备注：版本锁定 ${args.version.toUpperCase()}`,
+      ``,
+    ].join('\n');
+
+    const topicMd = [
+      `# 选题立项原始设定（Stage 0）`,
+      ``,
+      `- 选定版本：${args.version.toUpperCase()}`,
+      `- 暂定主题：${inferredTitle}`,
+      `- 用户原始需求与核心设定：`,
+      ``,
+      briefClean,
+      ``,
+    ].join('\n');
+
+    await fs.writeFile(path.join(resolved, 'STATUS.md'), statusMd, 'utf8');
+    await fs.writeFile(path.join(resolved, 'topic-brief.md'), topicMd, 'utf8');
+    await fs.writeFile(path.join(resolved, 'sources.txt'), '# 来源登记表（格式：S001 | 事实陈述 | 来源 | 已核实/待核实/无法核实）\n', 'utf8');
+    await fs.writeFile(path.join(resolved, 'roster.txt'), '# 人物/案例登记表（格式：名字 | 首次出现章节 | 脱敏状态 | 备注）\n', 'utf8');
+    await fs.writeFile(path.join(resolved, 'terms.txt'), '# 术语口径表（格式：标准词=别名1,别名2）\n', 'utf8');
+    await fs.writeFile(path.join(resolved, 'banned.txt'), '# 禁用词表（每行一个，re: 开头为正则）\n', 'utf8');
+
+    await saveRecentProject(resolved, args.version);
+    const overview = await buildProjectOverview(resolved);
+    return {
+      content: [{ type: 'text', text: `已初始化新书项目《${inferredTitle}》(${resolved})` }],
+      structuredContent: { activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'read_project_file',
+  {
+    title: '读取项目文本文件',
+    description: '仅供 UI 调用：读取当前书籍项目内指定文本文件用于内嵌预览或编辑',
+    inputSchema: {
+      project_dir: z.string(),
+      file_path: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, file_path }) => {
+    const resolvedRoot = path.resolve(project_dir);
+    const target = assertInsideProject(resolvedRoot, file_path);
+    const fileExists = await exists(target);
+    let content = '';
+    if (fileExists) {
+      const st = await fs.stat(target);
+      if (st.size > 1024 * 1024) {
+        throw new Error(`文件超过 1 MB，请在外部编辑器中打开：${target}`);
+      }
+      content = await fs.readFile(target, 'utf8');
+    }
+    return {
+      content: [{ type: 'text', text: `已读取 ${path.relative(resolvedRoot, target)}` }],
+      structuredContent: {
+        filePath: target,
+        relPath: path.relative(resolvedRoot, target).replace(/\\/g, '/'),
+        exists: fileExists,
+        content,
+      },
+    };
+  },
+);
+
+server.registerTool(
+  'save_project_file',
+  {
+    title: '保存项目文本文件',
+    description: '仅供 UI 调用：把工作台编辑的内容写回当前书籍项目内的文件',
+    inputSchema: {
+      project_dir: z.string(),
+      file_path: z.string(),
+      content: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, file_path, content }) => {
+    const resolvedRoot = path.resolve(project_dir);
+    const target = assertInsideProject(resolvedRoot, file_path);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, content, 'utf8');
+    return {
+      content: [{ type: 'text', text: `已保存 ${path.relative(resolvedRoot, target)}` }],
+      structuredContent: {
+        saved: true,
+        filePath: target,
+        relPath: path.relative(resolvedRoot, target).replace(/\\/g, '/'),
+      },
+    };
+  },
+);
+
+server.registerTool(
+  'update_registry_entry',
+  {
+    title: '更新或追加登记簿条目',
+    description: '仅供 UI 调用：安全更新或追加 sources.txt / roster.txt 中的单行记录并保留原有注释',
+    inputSchema: {
+      project_dir: z.string(),
+      kind: z.enum(['sources', 'roster']),
+      action: z.enum(['update', 'add']),
+      line_no: z.number().optional(),
+      col1: z.string(),
+      col2: z.string(),
+      col3: z.string(),
+      col4: z.string().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, kind, action, line_no, col1, col2, col3, col4 }) => {
+    const resolved = path.resolve(project_dir);
+    const fileName = kind === 'sources' ? 'sources.txt' : 'roster.txt';
+    const target = path.join(resolved, fileName);
+
+    let raw = '';
+    if (await exists(target)) {
+      raw = await fs.readFile(target, 'utf8');
+    } else {
+      raw =
+        kind === 'sources'
+          ? '# 来源登记表（格式：S001 | 事实陈述 | 来源 | 已核实/待核实/无法核实）\n'
+          : '# 人物/案例登记表（格式：名字 | 首次出现章节 | 脱敏状态 | 备注）\n';
+    }
+
+    const lines = raw.split(/\r?\n/);
+    const clean = (s: string) => s.replace(/\|/g, '｜').replace(/\r?\n/g, ' ').trim();
+
+    if (action === 'update') {
+      if (!line_no || line_no < 1 || line_no > lines.length) {
+        throw new Error(`无效行号: ${line_no}`);
+      }
+      const newLine = [clean(col1), clean(col2), clean(col3), clean(col4 || '')].join(' | ');
+      lines[line_no - 1] = newLine;
+    } else {
+      let idOrName = clean(col1);
+      if (kind === 'sources' && !idOrName) {
+        let maxNum = 0;
+        for (const l of lines) {
+          const m = l.trim().match(/^S(\d+)\s*\|/);
+          if (m) maxNum = Math.max(maxNum, Number(m[1]));
+        }
+        idOrName = `S${String(maxNum + 1).padStart(3, '0')}`;
+      }
+      const newLine = [idOrName, clean(col2), clean(col3), clean(col4 || (kind === 'sources' ? '待核实' : ''))].join(' | ');
+      while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+      lines.push(newLine, '');
+    }
+
+    await fs.writeFile(target, lines.join('\n'), 'utf8');
+    const registries = await getProjectRegistries(resolved);
+    return {
+      content: [{ type: 'text', text: `已更新 ${fileName}` }],
+      structuredContent: { registries },
+    };
+  },
+);
+
+server.registerTool(
+  'get_visual_assets',
+  {
+    title: '扫描封面与章节插图资产',
+    description: '仅供 UI 调用：扫描 drafts/figs 与封面图、解析章图引用关系与双层封面参数',
+    inputSchema: {
+      project_dir: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir }) => {
+    const resolved = path.resolve(project_dir);
+    if (!(await isDir(resolved))) throw new Error(`项目目录不存在: ${resolved}`);
+
+    const draftsDir = path.join(resolved, 'drafts');
+    const figsDir = path.join(draftsDir, 'figs');
+    const foundImages: Array<{ path: string; relToDrafts: string; relToRoot: string; name: string; location: 'figs' | 'root'; sizeBytes: number }> = [];
+
+    if (await isDir(figsDir)) {
+      const files = (await fs.readdir(figsDir)).sort();
+      for (const f of files) {
+        if (!/\.(png|jpe?g|webp|svg)$/i.test(f)) continue;
+        const fp = path.join(figsDir, f);
+        const st = await fs.stat(fp).catch(() => null);
+        if (!st || !st.isFile()) continue;
+        foundImages.push({
+          path: fp,
+          relToDrafts: `figs/${f}`,
+          relToRoot: `drafts/figs/${f}`,
+          name: f,
+          location: 'figs',
+          sizeBytes: st.size,
+        });
+      }
+    }
+
+    const rootEntries = await fs.readdir(resolved).catch(() => [] as string[]);
+    for (const f of rootEntries.sort()) {
+      if (!/\.(png|jpe?g|webp|svg)$/i.test(f)) continue;
+      const fp = path.join(resolved, f);
+      const st = await fs.stat(fp).catch(() => null);
+      if (!st || !st.isFile()) continue;
+      foundImages.push({
+        path: fp,
+        relToDrafts: f,
+        relToRoot: f,
+        name: f,
+        location: 'root',
+        sizeBytes: st.size,
+      });
+    }
+
+    // 解析 drafts/ 中每章引用的图片
+    const chapterCoverage: Array<{
+      file: string;
+      path: string;
+      title: string;
+      refs: Array<{ alt: string; src: string; exists: boolean }>;
+    }> = [];
+    const usedByMap = new Map<string, string[]>();
+    const missingRefs: Array<{ chapter: string; alt: string; src: string }> = [];
+
+    if (await isDir(draftsDir)) {
+      const chFiles = (await fs.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort();
+      for (const cf of chFiles) {
+        const fp = path.join(draftsDir, cf);
+        const content = await fs.readFile(fp, 'utf8').catch(() => '');
+        const title = extractFirstHeading(content, cf.replace(/\.(md|txt)$/i, ''));
+        const refs: Array<{ alt: string; src: string; exists: boolean }> = [];
+        const imgRe = /!\[(.*?)\]\((.*?)\)/g;
+        let m: RegExpExecArray | null;
+        while ((m = imgRe.exec(content)) !== null) {
+          const alt = m[1].trim();
+          const src = m[2].trim();
+          const absRef = path.isAbsolute(src) ? path.resolve(src) : path.resolve(draftsDir, src);
+          const ok = await exists(absRef);
+          refs.push({ alt, src, exists: ok });
+          if (ok) {
+            const arr = usedByMap.get(absRef) ?? [];
+            arr.push(cf);
+            usedByMap.set(absRef, arr);
+          } else {
+            missingRefs.push({ chapter: cf, alt, src });
+          }
+        }
+        chapterCoverage.push({ file: cf, path: fp, title, refs });
+      }
+    }
+
+    const rasterPaths = foundImages.filter((i) => !i.name.toLowerCase().endsWith('.svg')).map((i) => i.path);
+    const thumbs = await generateThumbnailsBatch(rasterPaths, 240);
+
+    const images = foundImages.map((img) => {
+      const th = thumbs[img.path];
+      return {
+        ...img,
+        width: th?.width,
+        height: th?.height,
+        thumbUrl: th?.dataUrl || null,
+        usedInChapters: usedByMap.get(path.resolve(img.path)) ?? [],
+      };
+    });
+
+    const bookSourcePath = path.join(resolved, 'book_source.md');
+    const frontMeta = (await exists(bookSourcePath))
+      ? parseBookSourceFrontMatter(await fs.readFile(bookSourcePath, 'utf8'))
+      : {};
+    const statusPath = path.join(resolved, 'STATUS.md');
+    const statusParsed = (await exists(statusPath))
+      ? parseStatusMarkdown(await fs.readFile(statusPath, 'utf8'))
+      : {};
+
+    return {
+      content: [{ type: 'text', text: `已扫描视觉资产：${images.length} 张图片，${chapterCoverage.length} 章节` }],
+      structuredContent: {
+        visuals: {
+          projectDir: resolved,
+          images,
+          chapterCoverage,
+          missingRefs,
+          coverMeta: {
+            hasBookSource: await exists(bookSourcePath),
+            title: (frontMeta.title || statusParsed.project || path.basename(resolved)).replace(/^[《「]|[》」]$/g, '').trim(),
+            subtitle: frontMeta.subtitle || '',
+            author: frontMeta.author || '',
+            cover: frontMeta.cover || '',
+            coverArt: frontMeta.cover_art || '',
+            coverAccent: frontMeta.cover_accent || '',
+            sellingPoints: frontMeta.selling_points || '',
+            coverLayout: frontMeta.cover_layout || 'editorial',
+          },
+        },
+      },
+    };
+  },
+);
+
+server.registerTool(
+  'get_image_preview',
+  {
+    title: '获取单张图片高清预览',
+    description: '仅供 UI 调用：压缩返回单张封面或插图的清晰预览 Data URI',
+    inputSchema: {
+      project_dir: z.string(),
+      image_path: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, image_path }) => {
+    const target = assertInsideProject(project_dir, image_path);
+    if (!(await exists(target))) throw new Error(`图片不存在: ${target}`);
+    const st = await fs.stat(target);
+    if (target.toLowerCase().endsWith('.svg')) {
+      const svgText = await fs.readFile(target, 'utf8');
+      const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svgText, 'utf8').toString('base64')}`;
+      return {
+        content: [{ type: 'text', text: '已生成 SVG 预览' }],
+        structuredContent: { imagePath: target, sizeBytes: st.size, dataUrl },
+      };
+    }
+    const res = await generateThumbnailsBatch([target], 960);
+    const item = res[target];
+    return {
+      content: [{ type: 'text', text: '已生成图片预览' }],
+      structuredContent: {
+        imagePath: target,
+        sizeBytes: st.size,
+        width: item?.width,
+        height: item?.height,
+        dataUrl: item?.dataUrl || null,
+        error: item?.error,
+      },
+    };
+  },
+);
+
+server.registerTool(
+  'insert_figure_to_chapter',
+  {
+    title: '将插图写入指定章节',
+    description: '仅供 UI 调用：在指定章节文稿末尾追加 ![图注](figs/...) 块',
+    inputSchema: {
+      project_dir: z.string(),
+      chapter_path: z.string(),
+      image_rel_path: z.string(),
+      caption: z.string().min(1),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, chapter_path, image_rel_path, caption }) => {
+    const targetChapter = assertInsideProject(project_dir, chapter_path);
+    if (!(await exists(targetChapter))) throw new Error(`章节文件不存在: ${targetChapter}`);
+    const content = await fs.readFile(targetChapter, 'utf8');
+    const cleanCaption = caption.replace(/[\[\]\r\n]/g, ' ').trim();
+    const cleanSrc = image_rel_path.replace(/\\/g, '/').trim();
+    if (content.includes(`(${cleanSrc})`)) {
+      throw new Error(`该章节已引用图片 ${cleanSrc}，未重复插入。`);
+    }
+    const snippet = `\n\n![${cleanCaption}](${cleanSrc})\n`;
+    await fs.writeFile(targetChapter, content.replace(/\s*$/, '') + snippet, 'utf8');
+    return {
+      content: [{ type: 'text', text: `已将 ![${cleanCaption}](${cleanSrc}) 写入 ${path.basename(targetChapter)}` }],
+      structuredContent: { inserted: true },
+    };
+  },
+);
+
+server.registerTool(
+  'update_cover_metadata',
+  {
+    title: '保存双层封面参数至 book_source.md',
+    description: '仅供 UI 调用：更新 book_source.md 顶部 YAML Front Matter 的封面与卖点参数',
+    inputSchema: {
+      project_dir: z.string(),
+      cover: z.string().optional(),
+      cover_art: z.string().optional(),
+      cover_accent: z.string().optional(),
+      selling_points: z.string().optional(),
+      cover_layout: z.enum(['editorial', 'fullbleed']).optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, cover, cover_art, cover_accent, selling_points, cover_layout }) => {
+    const resolved = path.resolve(project_dir);
+    const bookSourcePath = path.join(resolved, 'book_source.md');
+    if (!(await exists(bookSourcePath))) {
+      throw new Error('当前项目尚未生成 book_source.md，请先在 Stage 6 生成排版源 Markdown 后再写入，或直接在交付中心传参构建。');
+    }
+
+    const raw = await fs.readFile(bookSourcePath, 'utf8');
+    const fmMatch = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
+    if (!fmMatch) {
+      throw new Error('book_source.md 缺少 YAML Front Matter (--- ... ---)，无法自动更新封面字段。');
+    }
+
+    const updates: Array<[string, string | undefined]> = [
+      ['cover', cover?.trim()],
+      ['cover_art', cover_art?.trim()],
+      ['cover_accent', cover_accent?.trim()],
+      ['selling_points', selling_points?.trim()],
+      ['cover_layout', cover_layout?.trim()],
+    ];
+
+    const lines = fmMatch[2].split(/\r?\n/);
+    for (const [key, val] of updates) {
+      const idx = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
+      if (val) {
+        const lineText = `${key}: ${JSON.stringify(val)}`;
+        if (idx >= 0) lines[idx] = lineText;
+        else lines.push(lineText);
+      } else if (idx >= 0) {
+        lines.splice(idx, 1);
+      }
+    }
+
+    const nextContent = fmMatch[1] + lines.join('\n') + fmMatch[3] + raw.slice(fmMatch[0].length);
+    await fs.writeFile(bookSourcePath, nextContent, 'utf8');
+    return {
+      content: [{ type: 'text', text: '已保存双层封面参数至 book_source.md' }],
+      structuredContent: { saved: true },
     };
   },
 );

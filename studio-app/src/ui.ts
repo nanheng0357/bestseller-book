@@ -81,9 +81,46 @@ interface ProjectOverview {
     jargon: { exists: boolean; count: number };
     sources: { exists: boolean; total: number; verified: number; pending: number; unverifiable: number };
   };
+  stageFiles?: Record<string, Array<{ label: string; path: string; exists: boolean }>>;
   toneSnapshots?: {
     before: ToneReportData | null;
     after: ToneReportData | null;
+  };
+}
+
+interface VisualImageItem {
+  path: string;
+  relToDrafts: string;
+  relToRoot: string;
+  name: string;
+  location: 'figs' | 'root';
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  thumbUrl: string | null;
+  usedInChapters: string[];
+}
+
+interface VisualAssetsData {
+  projectDir: string;
+  images: VisualImageItem[];
+  chapterCoverage: Array<{
+    file: string;
+    path: string;
+    title: string;
+    refs: Array<{ alt: string; src: string; exists: boolean }>;
+  }>;
+  missingRefs: Array<{ chapter: string; alt: string; src: string }>;
+  coverMeta: {
+    hasBookSource: boolean;
+    title: string;
+    subtitle: string;
+    author: string;
+    cover: string;
+    coverArt: string;
+    coverAccent: string;
+    sellingPoints: string;
+    coverLayout: 'editorial' | 'fullbleed';
   };
 }
 
@@ -243,7 +280,7 @@ const ARTIFACT_ITEMS: Array<{ key: string; label: string }> = [
 
 const state: {
   version: 'v1' | 'v2';
-  activeTab: 'overview' | 'chapters' | 'check' | 'registries' | 'deliver';
+  activeTab: 'overview' | 'chapters' | 'check' | 'registries' | 'visuals' | 'deliver';
   projects: DiscoveredProject[];
   project: ProjectOverview | null;
   selectedStageId: string | null;
@@ -257,6 +294,16 @@ const state: {
   regKind: 'sources' | 'roster';
   regStatusFilter: string;
   regSearch: string;
+  regAddOpen: boolean;
+  visuals: VisualAssetsData | null;
+  loadingVisuals: boolean;
+  coverForm: {
+    cover: string;
+    coverArt: string;
+    coverAccent: string;
+    sellingPoints: string;
+    coverLayout: 'editorial' | 'fullbleed';
+  };
   deliverForm: {
     title: string;
     subtitle: string;
@@ -287,6 +334,16 @@ const state: {
   regKind: 'sources',
   regStatusFilter: 'all',
   regSearch: '',
+  regAddOpen: false,
+  visuals: null,
+  loadingVisuals: false,
+  coverForm: {
+    cover: '',
+    coverArt: '',
+    coverAccent: '',
+    sellingPoints: '',
+    coverLayout: 'editorial',
+  },
   deliverForm: {
     title: '',
     subtitle: '',
@@ -378,6 +435,375 @@ function formatBytes(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/* ==================== 模态框、立项向导与内嵌编辑器 ==================== */
+function closeModal() {
+  el('modalBackdrop').classList.add('hidden');
+  el('modalBody').innerHTML = '';
+  el('modalFoot').innerHTML = '';
+}
+
+function openModal(title: string, bodyHtml: string, footHtml: string) {
+  el('modalTitle').textContent = title;
+  el('modalBody').innerHTML = bodyHtml;
+  el('modalFoot').innerHTML = footHtml;
+  el('modalBackdrop').classList.remove('hidden');
+}
+
+async function openInlineEditor(filePath: string, displayTitle: string) {
+  if (!state.project) return;
+  try {
+    const res = await app.callServerTool({
+      name: 'read_project_file',
+      arguments: { project_dir: state.project.projectDir, file_path: filePath },
+    });
+    const sc = res.structuredContent as { filePath: string; relPath: string; exists: boolean; content: string } | undefined;
+    if (!sc) return;
+
+    openModal(
+      `${displayTitle} · ${sc.relPath}`,
+      `
+        <div class="subbar" style="margin-bottom:0;">
+          <span class="badge">${sc.exists ? '已存在文件' : '新建文件 (保存后创建)'}</span>
+          <span id="editorCharCount" class="badge">${sc.content.replace(/\s+/g, '').length.toLocaleString('zh-CN')} 字</span>
+        </div>
+        <textarea id="inlineEditorArea" class="textarea" spellcheck="false">${escapeHtml(sc.content)}</textarea>
+      `,
+      `
+        <button id="btnEditorAux" class="btn" type="button">在侧边栏打开</button>
+        <button id="btnEditorCancel" class="btn" type="button">取消</button>
+        <button id="btnEditorSave" class="btn btn-primary" type="button">保存修改</button>
+      `,
+    );
+
+    const area = el<HTMLTextAreaElement>('inlineEditorArea');
+    area.addEventListener('input', () => {
+      el('editorCharCount').textContent = `${area.value.replace(/\s+/g, '').length.toLocaleString('zh-CN')} 字`;
+    });
+    el('btnEditorCancel').addEventListener('click', closeModal);
+    el('btnEditorAux').addEventListener('click', () => openFileInAuxPane(sc.filePath));
+    el('btnEditorSave').addEventListener('click', async () => {
+      const btn = el<HTMLButtonElement>('btnEditorSave');
+      btn.disabled = true;
+      btn.textContent = '保存中...';
+      try {
+        await app.callServerTool({
+          name: 'save_project_file',
+          arguments: {
+            project_dir: state.project!.projectDir,
+            file_path: sc.filePath,
+            content: area.value,
+          },
+        });
+        closeModal();
+        showBanner(`已保存 ${sc.relPath}`);
+        await loadProject(state.project!.projectDir);
+      } catch (err) {
+        showBanner(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+        btn.disabled = false;
+        btn.textContent = '保存修改';
+      }
+    });
+  } catch (err) {
+    showBanner(`读取文件失败：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function guessNewBookBaseDir(): string {
+  const samplePath = state.project?.projectDir || state.projects[0]?.path || '';
+  if (samplePath) {
+    const idx = Math.max(samplePath.lastIndexOf('\\'), samplePath.lastIndexOf('/'));
+    if (idx > 0) return samplePath.slice(0, idx);
+  }
+  return 'd:\\玄学\\books';
+}
+
+function toAsciiSlug(text: string): string {
+  const ascii = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (ascii.length >= 3) return ascii.slice(0, 32);
+  return `book-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
+}
+
+function openNewBookWizard() {
+  let wizardVer: 'v1' | 'v2' = state.version;
+  let currentBaseDir = guessNewBookBaseDir();
+  let folderName = `book-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
+  let folderEdited = false;
+  let browserOpen = false;
+  let dirState: { currentDir: string; parentDir: string | null; drives: string[]; subdirs: Array<{ name: string; path: string; isBook: boolean }> } | null = null;
+
+  const joinPath = (base: string, sub: string) => {
+    const cleanBase = base.replace(/[\\/]+$/, '');
+    const sep = cleanBase.includes('\\') || /^[A-Za-z]:/.test(cleanBase) ? '\\' : '/';
+    if (!sub.trim()) return cleanBase || sep;
+    return `${cleanBase}${sep}${sub.trim()}`;
+  };
+
+  openModal(
+    '发起新书创作（版本选择门 + 立项）',
+    `
+      <div class="field">
+        <label>1. 选择创作技能版本（版本选择门，选定后全程锁定）</label>
+        <div class="ver-grid">
+          <button id="wizVerV2" class="ver-card ${wizardVer === 'v2' ? 'selected' : ''}" type="button">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+              <strong>V2 四源融合版</strong>
+              <span class="badge badge-copper">推荐</span>
+            </div>
+            <div style="font-size:11px; color:var(--color-text-secondary);">31 点全量去 AI 味、check.py 结构级检测、叙事结构单与终稿润色、严禁自加求助提示。</div>
+          </button>
+          <button id="wizVerV1" class="ver-card ${wizardVer === 'v1' ? 'selected' : ''}" type="button">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+              <strong>V1 经典版</strong>
+              <span class="badge">2026-11-03</span>
+            </div>
+            <div style="font-size:11px; color:var(--color-text-secondary);">基础去 AI 味 20 组与传统 Stage 0–6 标准流水线。</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>2. 创作需求与核心设定（用一段话描述选题方向、目标读者、想解决的问题或核心约束）</label>
+        <textarea id="wizBrief" class="textarea-brief" placeholder="例如：我想写一本给 30–40 岁职场人的专注力与精力重建指南，解决“每天很忙却没产出”的焦虑；要求全书不编造虚拟人物，全部基于公开研究与真实方法拆解，体量约 10–12 万字。"></textarea>
+      </div>
+
+      <div class="field">
+        <label>3. 选择项目存放目录（选定基准文件夹 + 新建项目子文件夹名，自动生成完整路径）</label>
+        <div class="project-bar">
+          <input id="wizBaseDir" class="input input-path" type="text" value="${escapeHtml(currentBaseDir)}" title="上级基准目录" />
+          <input id="wizFolderName" class="input" type="text" value="${escapeHtml(folderName)}" style="width:170px;" placeholder="新书文件夹名" />
+          <button id="wizToggleBrowse" class="btn" type="button">浏览目录</button>
+        </div>
+        <div style="font-size:11px; color:var(--color-text-secondary); margin-top:2px;">
+          将初始化至：<code id="wizFullPreview">${escapeHtml(joinPath(currentBaseDir, folderName))}</code>
+        </div>
+        <div id="wizDirBrowser" class="dir-browser hidden"></div>
+      </div>
+    `,
+    `
+      <button id="wizCancel" class="btn" type="button">取消</button>
+      ${
+        state.canMessage
+          ? `<button id="wizInitOnly" class="btn" type="button">仅创建项目</button>
+             <button id="wizStartChat" class="btn btn-primary" type="button">创建并启动 Stage 0 立项</button>`
+          : `<button id="wizInitOnly" class="btn btn-primary" type="button">创建新书项目并生成启动指令</button>`
+      }
+    `,
+  );
+
+  const syncVerCards = () => {
+    el('wizVerV2').classList.toggle('selected', wizardVer === 'v2');
+    el('wizVerV1').classList.toggle('selected', wizardVer === 'v1');
+  };
+  el('wizVerV2').addEventListener('click', () => { wizardVer = 'v2'; syncVerCards(); });
+  el('wizVerV1').addEventListener('click', () => { wizardVer = 'v1'; syncVerCards(); });
+
+  const syncPreview = () => {
+    currentBaseDir = el<HTMLInputElement>('wizBaseDir').value.trim() || currentBaseDir;
+    folderName = el<HTMLInputElement>('wizFolderName').value.trim();
+    el('wizFullPreview').textContent = joinPath(currentBaseDir, folderName);
+  };
+
+  el<HTMLInputElement>('wizBaseDir').addEventListener('input', syncPreview);
+  el<HTMLInputElement>('wizFolderName').addEventListener('input', () => {
+    folderEdited = true;
+    syncPreview();
+  });
+  el<HTMLTextAreaElement>('wizBrief').addEventListener('input', (e) => {
+    if (!folderEdited) {
+      const val = (e.target as HTMLTextAreaElement).value.trim();
+      if (val) {
+        const slug = toAsciiSlug(val);
+        el<HTMLInputElement>('wizFolderName').value = slug;
+        syncPreview();
+      }
+    }
+  });
+
+  const renderDirBrowser = () => {
+    const box = el('wizDirBrowser');
+    if (!browserOpen) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    if (!dirState) {
+      box.innerHTML = `<div style="font-size:11px; color:var(--color-text-secondary);">正在读取本地目录...</div>`;
+      return;
+    }
+    const ds = dirState;
+    box.innerHTML = `
+      <div class="subbar" style="margin-bottom:0;">
+        <div class="controls">
+          ${ds.drives.map((d) => `<button class="dir-chip" data-nav-dir="${escapeHtml(d)}" type="button">${escapeHtml(d)}</button>`).join('')}
+          ${ds.parentDir ? `<button class="dir-chip" data-nav-dir="${escapeHtml(ds.parentDir)}" type="button">↑ 上一级</button>` : ''}
+        </div>
+        <button id="wizUseCurDir" class="btn btn-primary" type="button" style="min-height:24px; padding:2px 8px;">选定当前目录</button>
+      </div>
+      <div style="font-size:11px; color:var(--color-text-secondary); word-break:break-all;">当前：<code>${escapeHtml(ds.currentDir)}</code></div>
+      <div class="dir-list">
+        ${
+          ds.subdirs.length > 0
+            ? ds.subdirs
+                .map(
+                  (s) =>
+                    `<button class="dir-chip" data-nav-dir="${escapeHtml(s.path)}" type="button" title="${s.isBook ? '已包含书籍项目' : '点击进入'}">
+                      📁 ${escapeHtml(s.name)}${s.isBook ? ' · 书' : ''}
+                    </button>`,
+                )
+                .join('')
+            : `<span style="font-size:11px; color:var(--color-text-secondary);">该目录下暂无子文件夹</span>`
+        }
+      </div>
+    `;
+
+    box.querySelectorAll<HTMLButtonElement>('[data-nav-dir]').forEach((btn) => {
+      btn.addEventListener('click', () => loadDirListing(btn.dataset.navDir || ''));
+    });
+    el('wizUseCurDir').addEventListener('click', () => {
+      el<HTMLInputElement>('wizBaseDir').value = ds.currentDir;
+      syncPreview();
+      browserOpen = false;
+      renderDirBrowser();
+    });
+  };
+
+  const loadDirListing = async (target?: string) => {
+    try {
+      const res = await app.callServerTool({
+        name: 'browse_dirs',
+        arguments: target ? { target_dir: target } : {},
+      });
+      const sc = res.structuredContent as typeof dirState | undefined;
+      if (sc) {
+        dirState = sc;
+        el<HTMLInputElement>('wizBaseDir').value = sc.currentDir;
+        syncPreview();
+        renderDirBrowser();
+      }
+    } catch (err) {
+      showBanner(`读取目录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  el('wizToggleBrowse').addEventListener('click', () => {
+    browserOpen = !browserOpen;
+    renderDirBrowser();
+    if (browserOpen) loadDirListing(el<HTMLInputElement>('wizBaseDir').value.trim());
+  });
+
+  el('wizCancel').addEventListener('click', closeModal);
+
+  const submitWizard = async (sendChat: boolean) => {
+    const brief = el<HTMLTextAreaElement>('wizBrief').value.trim();
+    const targetDir = joinPath(
+      el<HTMLInputElement>('wizBaseDir').value.trim(),
+      el<HTMLInputElement>('wizFolderName').value.trim(),
+    );
+
+    if (!brief) {
+      showBanner('请填写一段创作需求与核心设定。');
+      return;
+    }
+    if (!targetDir) {
+      showBanner('请指定有效的项目存放目录。');
+      return;
+    }
+
+    const btnA = el<HTMLButtonElement>('wizInitOnly');
+    const btnB = document.getElementById('wizStartChat') as HTMLButtonElement | null;
+    btnA.disabled = true;
+    if (btnB) btnB.disabled = true;
+
+    try {
+      const res = await app.callServerTool({
+        name: 'init_book_project',
+        arguments: {
+          project_dir: targetDir,
+          version: wizardVer,
+          brief,
+        },
+      });
+      const sc = res.structuredContent as { activeProject?: ProjectOverview } | undefined;
+      if (sc?.activeProject) {
+        state.version = wizardVer;
+        state.project = sc.activeProject;
+        state.registries = null;
+        state.visuals = null;
+        state.checkResult = null;
+        state.selectedStageId = '0';
+        if (!state.projects.some((p) => p.path === sc.activeProject!.projectDir)) {
+          state.projects.unshift({
+            path: sc.activeProject.projectDir,
+            name: sc.activeProject.projectName,
+            hasStatus: true,
+            hasDrafts: false,
+            hasBriefs: false,
+            draftCount: 0,
+            currentStage: 'Stage 0 选题立项',
+          });
+        }
+      }
+
+      const stage0Prompt = [
+        `我已选定【${wizardVer.toUpperCase()}】版本并在创作工坊初始化了新书项目（跳过版本选择门，直接按 ${wizardVer.toUpperCase()} 执行 Stage 0 选题立项）：`,
+        `- 项目目录：${targetDir}`,
+        `- 创作需求与核心设定：${brief}`,
+        `请读取该目录下的 STATUS.md 与 topic-brief.md，完成 Stage 0 读者画像、选题三问自检、3–5 本同类书对标（豆瓣/京东差评区拆解）及题材红线判定，并更新 topic-brief.md 与 STATUS.md 供我确认。`,
+      ].join('\n');
+
+      renderAll();
+
+      if (sendChat && state.canMessage) {
+        closeModal();
+        await sendPromptToChat(stage0Prompt);
+      } else if (!state.canMessage) {
+        // 全局视图没有所属对话：展示创建结果与一键复制指令
+        openModal(
+          '新书项目骨架已就绪',
+          `
+            <div class="toast">
+              <span>项目已创建于：<code>${escapeHtml(targetDir)}</code>（版本 ${wizardVer.toUpperCase()}）</span>
+            </div>
+            <div class="field">
+              <label>当前为全局面板视图（无绑定对话），可复制下方指令粘贴到任意对话窗口直接开始 Stage 0：</label>
+              <textarea id="wizCopyPrompt" class="textarea-brief" readonly>${escapeHtml(stage0Prompt)}</textarea>
+            </div>
+          `,
+          `
+            <button id="wizCopyBtn" class="btn btn-primary" type="button">复制启动指令</button>
+            <button id="wizDoneClose" class="btn" type="button">完成</button>
+          `,
+        );
+        el('wizCopyBtn').addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(stage0Prompt);
+            el('wizCopyBtn').textContent = '已复制到剪贴板 ✓';
+          } catch {
+            el<HTMLTextAreaElement>('wizCopyPrompt').select();
+            document.execCommand('copy');
+            el('wizCopyBtn').textContent = '已复制 ✓';
+          }
+        });
+        el('wizDoneClose').addEventListener('click', closeModal);
+      } else {
+        closeModal();
+        showBanner(`已创建新书项目骨架（${targetDir}）`);
+      }
+    } catch (err) {
+      showBanner(`创建新书项目失败：${err instanceof Error ? err.message : String(err)}`);
+      btnA.disabled = false;
+      if (btnB) btnB.disabled = false;
+    }
+  };
+
+  el('wizInitOnly').addEventListener('click', () => submitWizard(false));
+  const btnChat = document.getElementById('wizStartChat');
+  if (btnChat) btnChat.addEventListener('click', () => submitWizard(true));
 }
 
 /* ==================== 悬浮 Tooltip 控制 ==================== */
@@ -761,17 +1187,34 @@ function renderStageDetail() {
     return;
   }
 
+  const stageFiles = state.project?.stageFiles?.[st.id] ?? [];
+
   box.classList.remove('hidden');
   box.innerHTML = `
-    <div style="flex:1 1 260px; min-width:0;">
+    <div style="flex:1 1 280px; min-width:0;">
       <div style="font-weight:600; margin-bottom:2px;">${escapeHtml(st.code)} · ${escapeHtml(st.name)}</div>
       <div style="font-size:12px; color:var(--color-text-secondary, #57606a);">${escapeHtml(st.summary)}</div>
       <div style="font-size:11px; color:var(--copper); margin-top:3px; font-weight:500;">${escapeHtml(st.gate)}</div>
+      ${
+        stageFiles.length > 0
+          ? `<div class="chips" style="margin-top:7px;">
+              ${stageFiles
+                .map(
+                  (sf, idx) =>
+                    `<button class="btn" data-stage-file-idx="${idx}" type="button" style="min-height:26px; padding:3px 9px;">
+                      ${sf.exists ? '阅读/编辑' : '新建'}：${escapeHtml(sf.label)}
+                    </button>`,
+                )
+                .join('')}
+            </div>`
+          : ''
+      }
     </div>
     <div class="controls">
       ${
         state.canMessage && state.project
-          ? `<button id="btnAskStage" class="btn" type="button">让 AI 推进/核对本阶段</button>`
+          ? `<button id="btnConfirmGate" class="btn btn-primary" type="button">确认本阶段通过</button>
+             <button id="btnAskStage" class="btn" type="button">让 AI 推进/核对</button>`
           : ''
       }
       <button id="btnCloseStage" class="btn" type="button">收起</button>
@@ -782,11 +1225,29 @@ function renderStageDetail() {
     state.selectedStageId = null;
     renderPipeline();
   });
+
+  box.querySelectorAll<HTMLButtonElement>('[data-stage-file-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.stageFileIdx);
+      const sf = stageFiles[idx];
+      if (sf) openInlineEditor(sf.path, sf.label);
+    });
+  });
+
   const btnAsk = document.getElementById('btnAskStage');
   if (btnAsk && state.project) {
     btnAsk.addEventListener('click', () => {
       sendPromptToChat(
         `请针对书籍项目 ${state.project!.projectDir}（${state.version.toUpperCase()}）检查或推进 ${st.code}（${st.name}）。`,
+      );
+    });
+  }
+
+  const btnGate = document.getElementById('btnConfirmGate');
+  if (btnGate && state.project) {
+    btnGate.addEventListener('click', () => {
+      sendPromptToChat(
+        `我已在创作工坊确认 ${state.project!.projectDir} 的 ${st.code}（${st.name}）门禁通过，请更新 STATUS.md 并进入下一阶段。`,
       );
     });
   }
@@ -797,8 +1258,8 @@ function renderTopState() {
   el('btnV2').classList.toggle('active', state.version === 'v2');
 
   const btnNew = el<HTMLButtonElement>('btnNewBook');
-  btnNew.disabled = !state.canMessage;
-  btnNew.title = state.canMessage ? '在当前对话启动新书创作流程' : '全局视图无所属对话';
+  btnNew.disabled = false;
+  btnNew.title = '在工作台内填写立项信息并初始化新书项目';
 
   const badge = el('stageBadge');
   if (state.project) {
@@ -991,8 +1452,9 @@ function renderChaptersTab() {
         </div>
         <div class="controls">
           ${c.hasTodoMark ? '<span class="badge badge-warn">含 [待核实]</span>' : ''}
-          ${c.briefPath ? `<button class="btn" data-open-idx="${origIdx}" data-kind="brief" type="button">看简报</button>` : ''}
-          <button class="btn" data-open-idx="${origIdx}" data-kind="draft" type="button">打开文稿</button>
+          ${c.briefPath ? `<button class="btn" data-inline-idx="${origIdx}" data-kind="brief" type="button">简报</button>` : ''}
+          <button class="btn" data-inline-idx="${origIdx}" data-kind="draft" type="button">阅读/编辑</button>
+          <button class="btn" data-open-idx="${origIdx}" data-kind="draft" type="button">侧边栏</button>
         </div>
       </div>
     `;
@@ -1036,6 +1498,18 @@ function renderChaptersTab() {
       inp.focus();
       inp.setSelectionRange(inp.value.length, inp.value.length);
     }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-inline-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.inlineIdx);
+      const kind = btn.dataset.kind;
+      const item = p.chapters[idx];
+      if (!item) return;
+      const target = kind === 'brief' ? item.briefPath : item.path;
+      const label = kind === 'brief' ? `写作简报 · ${item.file}` : item.title;
+      if (target) openInlineEditor(target, label);
+    });
   });
 
   root.querySelectorAll<HTMLButtonElement>('[data-open-idx]').forEach((btn) => {
@@ -1277,7 +1751,13 @@ function renderRegistriesTab() {
                     <td><code>${escapeHtml(s.id)}</code></td>
                     <td>${escapeHtml(s.claim)}</td>
                     <td>${escapeHtml(s.source)}</td>
-                    <td><span class="badge ${badgeCls}">${escapeHtml(s.status)}</span></td>
+                    <td>
+                      <select class="select" data-source-status-idx="${s.lineNo}" style="padding:3px 6px; min-height:26px; font-size:11px;">
+                        ${['已核实', '待核实', '无法核实']
+                          .map((st) => `<option value="${st}" ${s.status === st ? 'selected' : ''}>${st}</option>`)
+                          .join('')}
+                      </select>
+                    </td>
                   </tr>
                 `;
                 })
@@ -1314,7 +1794,14 @@ function renderRegistriesTab() {
                   <tr>
                     <td><strong>${escapeHtml(r.name)}</strong></td>
                     <td>${escapeHtml(r.firstChapter)}</td>
-                    <td><span class="badge ${badgeCls}">${escapeHtml(r.status)}</span></td>
+                    <td>
+                      <select class="select" data-roster-status-idx="${r.lineNo}" style="padding:3px 6px; min-height:26px; font-size:11px;">
+                        ${['公开案例', '已脱敏', '待核实']
+                          .map((st) => `<option value="${st}" ${r.status === st ? 'selected' : ''}>${st}</option>`)
+                          .join('')}
+                      </select>
+                      ${r.status.includes('虚构') ? '<span class="badge badge-err">虚构禁止</span>' : ''}
+                    </td>
                     <td>${escapeHtml(r.note)}</td>
                   </tr>
                 `;
@@ -1345,6 +1832,7 @@ function renderRegistriesTab() {
         <input id="regSearchInput" class="input" type="text" placeholder="搜索编号/人物/来源..." value="${escapeHtml(state.regSearch)}" />
       </div>
       <div class="controls">
+        <button id="btnToggleAddReg" class="btn" type="button">${state.regAddOpen ? '收起新增' : '+ 新增记录'}</button>
         <button id="btnOpenRegFile" class="btn" type="button">打开原文件</button>
         <button id="btnRefreshReg" class="btn" type="button">刷新</button>
         ${
@@ -1354,9 +1842,150 @@ function renderRegistriesTab() {
         }
       </div>
     </div>
+    ${
+      state.regAddOpen
+        ? `
+      <div class="subcard" style="margin-bottom:10px; border-color:var(--copper-ring);">
+        <div class="form-grid" style="margin-bottom:8px;">
+          <div class="field">
+            <label>${isSources ? '编号（留空自动递增 S0xx）' : '人物 / 案例名（必填）'}</label>
+            <input id="regAddCol1" class="input" type="text" placeholder="${isSources ? '自动分配' : '例如：罗伯特·比约克'}" />
+          </div>
+          <div class="field">
+            <label>${isSources ? '事实陈述（必填）' : '首次出现章节'}</label>
+            <input id="regAddCol2" class="input" type="text" placeholder="${isSources ? '一句话事实描述' : '例如：第1章'}" />
+          </div>
+          <div class="field">
+            <label>${isSources ? '来源（书名/论文/年份）' : '脱敏状态'}</label>
+            ${
+              isSources
+                ? `<input id="regAddCol3" class="input" type="text" placeholder="来源出处" />`
+                : `<select id="regAddCol3" class="select" style="max-width:none;">
+                    <option value="公开案例">公开案例</option>
+                    <option value="已脱敏">已脱敏</option>
+                  </select>`
+            }
+          </div>
+          <div class="field">
+            <label>${isSources ? '核实状态' : '备注说明'}</label>
+            ${
+              isSources
+                ? `<select id="regAddCol4" class="select" style="max-width:none;">
+                    <option value="已核实">已核实</option>
+                    <option value="待核实" selected>待核实</option>
+                    <option value="无法核实">无法核实</option>
+                  </select>`
+                : `<input id="regAddCol4" class="input" type="text" placeholder="公开人物/案例背景备注" />`
+            }
+          </div>
+        </div>
+        <div class="controls" style="justify-content:flex-end;">
+          <button id="btnRegAddSubmit" class="btn btn-primary" type="button">保存至 ${isSources ? 'sources.txt' : 'roster.txt'}</button>
+        </div>
+      </div>
+    `
+        : ''
+    }
     ${summaryBarHtml}
     ${tableHtml}
   `;
+
+  el('btnToggleAddReg').addEventListener('click', () => {
+    state.regAddOpen = !state.regAddOpen;
+    renderRegistriesTab();
+  });
+
+  if (state.regAddOpen) {
+    el('btnRegAddSubmit').addEventListener('click', async () => {
+      const col1 = el<HTMLInputElement>('regAddCol1').value.trim();
+      const col2 = el<HTMLInputElement>('regAddCol2').value.trim();
+      const col3 = (el('regAddCol3') as HTMLInputElement | HTMLSelectElement).value.trim();
+      const col4 = (el('regAddCol4') as HTMLInputElement | HTMLSelectElement).value.trim();
+      if ((isSources && !col2) || (!isSources && !col1)) {
+        showBanner(isSources ? '请填写事实陈述后再保存。' : '请填写人物或案例名后再保存。');
+        return;
+      }
+      try {
+        const res = await app.callServerTool({
+          name: 'update_registry_entry',
+          arguments: {
+            project_dir: reg.projectDir,
+            kind: state.regKind,
+            action: 'add',
+            col1,
+            col2,
+            col3,
+            col4,
+          },
+        });
+        const sc = res.structuredContent as { registries?: ProjectRegistries } | undefined;
+        if (sc?.registries) state.registries = sc.registries;
+        state.regAddOpen = false;
+        showBanner(`已追加记录到 ${isSources ? 'sources.txt' : 'roster.txt'}`);
+        renderRegistriesTab();
+      } catch (err) {
+        showBanner(`新增失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  }
+
+  root.querySelectorAll<HTMLSelectElement>('[data-source-status-idx]').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const lineNo = Number(sel.dataset.sourceStatusIdx);
+      const entry = reg.sources.find((s) => s.lineNo === lineNo);
+      if (!entry) return;
+      try {
+        const res = await app.callServerTool({
+          name: 'update_registry_entry',
+          arguments: {
+            project_dir: reg.projectDir,
+            kind: 'sources',
+            action: 'update',
+            line_no: lineNo,
+            col1: entry.id,
+            col2: entry.claim,
+            col3: entry.source,
+            col4: sel.value,
+          },
+        });
+        const sc = res.structuredContent as { registries?: ProjectRegistries } | undefined;
+        if (sc?.registries) state.registries = sc.registries;
+        showBanner(`已更新 ${entry.id} 状态为「${sel.value}」`);
+        renderRegistriesTab();
+      } catch (err) {
+        showBanner(`更新状态失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  });
+
+  root.querySelectorAll<HTMLSelectElement>('[data-roster-status-idx]').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const lineNo = Number(sel.dataset.rosterStatusIdx);
+      const entry = reg.roster.find((r) => r.lineNo === lineNo);
+      if (!entry) return;
+      try {
+        const res = await app.callServerTool({
+          name: 'update_registry_entry',
+          arguments: {
+            project_dir: reg.projectDir,
+            kind: 'roster',
+            action: 'update',
+            line_no: lineNo,
+            col1: entry.name,
+            col2: entry.firstChapter,
+            col3: sel.value,
+            col4: entry.note,
+          },
+        });
+        const sc = res.structuredContent as { registries?: ProjectRegistries } | undefined;
+        if (sc?.registries) state.registries = sc.registries;
+        showBanner(`已更新「${entry.name}」状态为「${sel.value}」`);
+        renderRegistriesTab();
+      } catch (err) {
+        showBanner(`更新状态失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  });
 
   el('btnRegSources').addEventListener('click', () => {
     state.regKind = 'sources';
@@ -1398,7 +2027,472 @@ function renderRegistriesTab() {
   }
 }
 
-/* ==================== Tab 5: Stage 6 交付中心 ==================== */
+/* ==================== Tab 5: 封面与插图设计工作台 ==================== */
+function syncCoverFormFromVisuals(v: VisualAssetsData) {
+  state.coverForm = {
+    cover: v.coverMeta.cover || '',
+    coverArt: v.coverMeta.coverArt || '',
+    coverAccent: v.coverMeta.coverAccent || '',
+    sellingPoints: v.coverMeta.sellingPoints || '',
+    coverLayout: v.coverMeta.coverLayout || 'editorial',
+  };
+}
+
+async function fetchVisualAssets(forceReset = false) {
+  if (!state.project || state.loadingVisuals) return;
+  state.loadingVisuals = true;
+  if (state.activeTab === 'visuals') renderVisualsTab();
+  try {
+    const res = await app.callServerTool({
+      name: 'get_visual_assets',
+      arguments: { project_dir: state.project.projectDir },
+    });
+    const sc = res.structuredContent as { visuals?: VisualAssetsData } | undefined;
+    if (sc?.visuals) {
+      const changed = state.visuals?.projectDir !== sc.visuals.projectDir;
+      state.visuals = sc.visuals;
+      if (forceReset || changed || (!state.coverForm.coverArt && !state.coverForm.cover)) {
+        syncCoverFormFromVisuals(sc.visuals);
+      }
+    }
+  } catch (err) {
+    showBanner(`加载视觉资产失败：${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    state.loadingVisuals = false;
+    renderAll();
+  }
+}
+
+async function openImagePreviewModal(img: VisualImageItem) {
+  if (!state.project) return;
+  openModal(
+    `图片预览 · ${img.name}`,
+    `<div class="empty-state">正在生成高清预览...</div>`,
+    `<button id="btnImgClose" class="btn" type="button">关闭</button>`,
+  );
+  el('btnImgClose').addEventListener('click', closeModal);
+
+  try {
+    const res = await app.callServerTool({
+      name: 'get_image_preview',
+      arguments: { project_dir: state.project.projectDir, image_path: img.path },
+    });
+    const sc = res.structuredContent as { dataUrl?: string | null; width?: number; height?: number; sizeBytes?: number; error?: string } | undefined;
+    const chapters = state.project.chapters;
+    const bodyHtml = `
+      <div style="background:#f5f3ef; border:1px solid var(--color-border-primary); border-radius:8px; padding:10px; text-align:center;">
+        ${
+          sc?.dataUrl
+            ? `<img src="${sc.dataUrl}" alt="${escapeHtml(img.name)}" style="max-width:100%; max-height:46vh; object-fit:contain; border-radius:4px;" />`
+            : `<div class="empty-state">${escapeHtml(sc?.error || '预览生成失败')}</div>`
+        }
+      </div>
+      <div class="chips" style="margin-top:0;">
+        <span class="badge">${img.width ?? sc?.width ?? '?'} × ${img.height ?? sc?.height ?? '?'}</span>
+        <span class="badge">${formatBytes(img.sizeBytes)}</span>
+        <span class="badge">${escapeHtml(img.relToDrafts)}</span>
+        <span class="badge ${img.usedInChapters.length > 0 ? 'badge-ok' : 'badge-warn'}">
+          ${img.usedInChapters.length > 0 ? `已插入 ${img.usedInChapters.length} 章` : '未在正文引用'}
+        </span>
+      </div>
+      ${
+        chapters.length > 0
+          ? `
+        <div class="subcard" style="margin-top:4px;">
+          <div class="subcard-title"><span>插入到章节文稿</span></div>
+          <div class="form-grid" style="margin-bottom:6px;">
+            <div class="field">
+              <label>目标章节</label>
+              <select id="insTargetChap" class="select" style="max-width:none;">
+                ${chapters.map((c) => `<option value="${escapeHtml(c.path)}">${escapeHtml(c.title)} (${escapeHtml(c.file)})</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>图注说明 (alt 文本)</label>
+              <input id="insCaption" class="input" type="text" value="${escapeHtml(img.name.replace(/\.[^.]+$/, ''))}" />
+            </div>
+          </div>
+          <div class="controls" style="justify-content:flex-end;">
+            <button id="btnDoInsertFig" class="btn btn-primary" type="button">追加 ![图注](${escapeHtml(img.relToDrafts)}) 到章末</button>
+          </div>
+        </div>
+      `
+          : ''
+      }
+    `;
+    el('modalBody').innerHTML = bodyHtml;
+    const btnInsert = document.getElementById('btnDoInsertFig');
+    if (btnInsert) {
+      btnInsert.addEventListener('click', async () => {
+        const chapPath = el<HTMLSelectElement>('insTargetChap').value;
+        const caption = el<HTMLInputElement>('insCaption').value.trim();
+        if (!caption) {
+          showBanner('请填写图注说明。');
+          return;
+        }
+        try {
+          await app.callServerTool({
+            name: 'insert_figure_to_chapter',
+            arguments: {
+              project_dir: state.project!.projectDir,
+              chapter_path: chapPath,
+              image_rel_path: img.relToDrafts,
+              caption,
+            },
+          });
+          closeModal();
+          showBanner(`已将图片 ${img.name} 插入所选章节。`);
+          await fetchVisualAssets();
+        } catch (err) {
+          showBanner(`插入失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
+    }
+  } catch (err) {
+    el('modalBody').innerHTML = `<div class="empty-state">加载预览失败：${escapeHtml(err instanceof Error ? err.message : String(err))}</div>`;
+  }
+}
+
+function renderCoverMockupHtml(v: VisualAssetsData): string {
+  const cf = state.coverForm;
+  const title = v.coverMeta.title || state.project?.projectName || '未命名书稿';
+  const sub = v.coverMeta.subtitle || '';
+  const author = v.coverMeta.author || '作者署名';
+  const accent = cf.coverAccent.trim();
+  const titleHtml =
+    accent && title.includes(accent)
+      ? escapeHtml(title).replace(escapeHtml(accent), `<span class="cover-vert-accent">${escapeHtml(accent)}</span>`)
+      : escapeHtml(title);
+
+  const selectedArtImg = v.images.find(
+    (img) => img.relToDrafts === cf.coverArt || img.relToRoot === cf.coverArt || img.path === cf.coverArt,
+  );
+  const sellingLines = cf.sellingPoints
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 2);
+
+  return `
+    <div class="cover-mockup">
+      ${selectedArtImg?.thumbUrl ? `<img class="cover-art-layer" src="${selectedArtImg.thumbUrl}" alt="cover_art" />` : `<div class="cover-art-layer" style="background:linear-gradient(135deg,#e7dfd3 0%,#f7f4ee 65%,#ffffff 100%);"></div>`}
+      ${cf.coverLayout === 'editorial' ? '<div class="cover-fade"></div>' : ''}
+      <div class="cover-right-col">
+        <div style="display:flex; gap:6px; align-items:flex-start; justify-content:center; max-height:62%; width:100%;">
+          ${sub ? `<div class="cover-vert-sub">${escapeHtml(sub)}</div>` : ''}
+          <div class="cover-vert-title">${titleHtml}</div>
+        </div>
+        ${
+          sellingLines.length > 0
+            ? `<div class="cover-sp-bar">${sellingLines.map((l) => escapeHtml(l)).join('<br/>')}</div>`
+            : ''
+        }
+        <div class="cover-author-tag">${escapeHtml(author)} · 著</div>
+      </div>
+    </div>
+  `;
+}
+
+function openChapterFigPromptModal(chapterFile: string, chapterTitle: string) {
+  if (!state.project) return;
+  const stem = chapterFile.replace(/\.(md|txt)$/i, '');
+  const defaultOut = `drafts/figs/${stem}-concept.png`;
+  openModal(
+    `为章节生成纯白底概念图 · ${chapterFile}`,
+    `
+      <div class="field">
+        <label>目标章节</label>
+        <input class="input" type="text" value="${escapeHtml(chapterTitle)} (${escapeHtml(chapterFile)})" readonly />
+      </div>
+      <div class="field">
+        <label>核心概念词（3–6 个简洁中文词，避免长段文字导致错字）</label>
+        <input id="figConceptWords" class="input" type="text" placeholder="例如：听懂 → 闭卷提取 → 独立做对" />
+      </div>
+      <div class="field">
+        <label>视觉画面构思（可选）</label>
+        <input id="figSceneDesc" class="input" type="text" placeholder="例如：铜金与炭墨极简线条阶梯示意图，纯白底" />
+      </div>
+      <div class="field">
+        <label>保存文件名</label>
+        <input id="figTargetPath" class="input input-path" type="text" value="${escapeHtml(defaultOut)}" />
+      </div>
+    `,
+    `
+      <button id="figPromptCancel" class="btn" type="button">取消</button>
+      <button id="figPromptSend" class="btn btn-primary" type="button" ${state.canMessage ? '' : 'disabled'}>发送生图指令到对话</button>
+    `,
+  );
+  el('figPromptCancel').addEventListener('click', closeModal);
+  el('figPromptSend').addEventListener('click', async () => {
+    const words = el<HTMLInputElement>('figConceptWords').value.trim();
+    const desc = el<HTMLInputElement>('figSceneDesc').value.trim();
+    const outPath = el<HTMLInputElement>('figTargetPath').value.trim() || defaultOut;
+    if (!words && !desc) {
+      showBanner('请填写核心概念词或画面构思。');
+      return;
+    }
+    const prompt = [
+      `请按 typesetting.md 的 AI 配图规范调用 image-generator 为项目 ${state.project!.projectDir} 的章节「${chapterTitle}」（${chapterFile}）生成一张章节概念信息图：`,
+      `- 保存路径：${state.project!.projectDir}/${outPath}`,
+      `- 构图与配色：4:3 横版、纯白背景 #FFFFFF（无外框与灰底），铜金 #A77638 + 炭墨 #232323 极简线描信息图风格`,
+      words ? `- 图中大字核心词（严禁额外长句）：${words}` : '',
+      desc ? `- 视觉元素：${desc}` : '',
+      `- 生成后请先读图目视核验无错字与裁切，然后帮我以 ![${words || chapterTitle}](${outPath.replace(/^drafts\//, '')}) 插入对应章节合适位置。`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    closeModal();
+    await sendPromptToChat(prompt);
+  });
+}
+
+function renderVisualsTab() {
+  const root = el('tab-visuals');
+  const p = state.project;
+  if (!p) {
+    root.innerHTML = `<div class="empty-state">请先选择一个书籍项目。</div>`;
+    return;
+  }
+  if (state.loadingVisuals && (!state.visuals || state.visuals.projectDir !== p.projectDir)) {
+    root.innerHTML = `<div class="empty-state">正在扫描 drafts/figs/ 与双层封面配置...</div>`;
+    return;
+  }
+  if (!state.visuals || state.visuals.projectDir !== p.projectDir) {
+    root.innerHTML = `<div class="empty-state">尚未加载视觉资产。<button id="btnLoadVisuals" class="btn" type="button">立即扫描</button></div>`;
+    el('btnLoadVisuals').addEventListener('click', () => fetchVisualAssets(true));
+    return;
+  }
+
+  const v = state.visuals;
+  const cf = state.coverForm;
+  const coveredCount = v.chapterCoverage.filter((c) => c.refs.length > 0).length;
+
+  root.innerHTML = `
+    <div class="subcard" style="margin-bottom:12px;">
+      <div class="subcard-title">
+        <span>出版级双层精装封面工作台（AI 无字底画 + PDF 矢量竖排）</span>
+        <div class="controls">
+          <button id="btnRefreshVisuals" class="btn" type="button">刷新图库</button>
+          ${
+            state.canMessage
+              ? `<button id="btnGenCoverArt" class="btn" type="button">AI 生成 3:4 无字底画</button>`
+              : ''
+          }
+        </div>
+      </div>
+
+      <div class="cover-studio">
+        <div id="coverMockupBox">${renderCoverMockupHtml(v)}</div>
+        <div>
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div class="field">
+              <label>无字底画 (cover_art，推荐 figs/cover_art.jpg)</label>
+              <select id="visCoverArt" class="select" style="max-width:none;">
+                <option value="">-- 不使用底画（极简纯白铜金） --</option>
+                ${v.images
+                  .map((img) => {
+                    const val = img.relToDrafts;
+                    const sel = cf.coverArt === val || cf.coverArt === img.relToRoot || cf.coverArt === img.path;
+                    return `<option value="${escapeHtml(val)}" ${sel ? 'selected' : ''}>${escapeHtml(img.name)} (${img.width ?? '?'}×${img.height ?? '?'})</option>`;
+                  })
+                  .join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>封面版式 (cover_layout)</label>
+              <select id="visCoverLayout" class="select" style="max-width:none;">
+                <option value="editorial" ${cf.coverLayout === 'editorial' ? 'selected' : ''}>editorial（右 38% 羽化留白竖排）</option>
+                <option value="fullbleed" ${cf.coverLayout === 'fullbleed' ? 'selected' : ''}>fullbleed（全幅满铺）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>主标题铜金高亮词 (--cover-accent)</label>
+              <input id="visCoverAccent" class="input" type="text" value="${escapeHtml(cf.coverAccent)}" placeholder="例如：能学会" />
+            </div>
+            <div class="field">
+              <label>完整成品封面 (EPUB/DOCX 用)</label>
+              <select id="visCoverFull" class="select" style="max-width:none;">
+                <option value="">-- 无独立成品封面 --</option>
+                ${v.images
+                  .map((img) => {
+                    const sel = cf.cover === img.path || cf.cover === img.relToRoot || cf.cover === img.relToDrafts;
+                    return `<option value="${escapeHtml(img.path)}" ${sel ? 'selected' : ''}>${escapeHtml(img.name)}</option>`;
+                  })
+                  .join('')}
+              </select>
+            </div>
+            <div class="field" style="grid-column:1 / -1;">
+              <label>封面竖排核心卖点（最多 2 行，以 | 分隔）</label>
+              <input id="visSellingPoints" class="input" type="text" value="${escapeHtml(cf.sellingPoints)}" placeholder="例如：从听懂到做对的自学闭环 | 16堂全科可迁移方法" />
+            </div>
+          </div>
+          <div class="controls">
+            <button id="btnSaveCoverMeta" class="btn btn-primary" type="button" ${v.coverMeta.hasBookSource ? '' : 'disabled'}>
+              保存封面参数至 book_source.md
+            </button>
+            <button id="btnSyncCoverToDeliver" class="btn" type="button">同步至 Stage 6 交付中心</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="subcard">
+        <div class="subcard-title">
+          <span>章节插图覆盖矩阵</span>
+          <span class="badge ${coveredCount === v.chapterCoverage.length && coveredCount > 0 ? 'badge-ok' : 'badge-copper'}">${coveredCount} / ${v.chapterCoverage.length} 章已配图</span>
+        </div>
+        ${
+          v.missingRefs.length > 0
+            ? `<div class="toast" style="margin-bottom:8px;">发现 ${v.missingRefs.length} 处正文引用图片不存在：${v.missingRefs.map((m) => `${escapeHtml(m.chapter)}→${escapeHtml(m.src)}`).join('，')}</div>`
+            : ''
+        }
+        <div class="chapter-list" style="max-height:300px; overflow-y:auto;">
+          ${v.chapterCoverage
+            .map(
+              (c, idx) => `
+            <div class="chapter-row" style="padding:7px 9px;">
+              <div class="chapter-main">
+                <div class="chapter-title" style="font-size:12px;">${escapeHtml(c.title)}</div>
+                <div class="chapter-sub">
+                  ${c.refs.length > 0 ? c.refs.map((r) => `${r.exists ? '✓' : '✗'} ${escapeHtml(r.src)}`).join(' · ') : '尚未插入插图'}
+                </div>
+              </div>
+              <button class="btn" data-gen-chap-fig="${idx}" type="button" style="min-height:26px; padding:3px 8px;">AI 配图</button>
+            </div>
+          `,
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="subcard">
+        <div class="subcard-title">
+          <span>图库资产画廊（点击缩略图放大或插入章节）</span>
+          <span class="badge">${v.images.length} 张</span>
+        </div>
+        ${
+          v.images.length > 0
+            ? `
+          <div class="fig-gallery">
+            ${v.images
+              .map(
+                (img, idx) => `
+              <div class="fig-card">
+                <div class="fig-thumb-box" data-preview-img="${idx}">
+                  ${img.thumbUrl ? `<img src="${img.thumbUrl}" alt="${escapeHtml(img.name)}" />` : `<span class="badge">${escapeHtml(img.name.split('.').pop() || 'IMG')}</span>`}
+                </div>
+                <div class="fig-body">
+                  <div class="fig-name" title="${escapeHtml(img.name)}">${escapeHtml(img.name)}</div>
+                  <div style="color:var(--color-text-secondary);">${img.width ?? '?'}×${img.height ?? '?'} · ${formatBytes(img.sizeBytes)}</div>
+                  <div style="margin-top:auto; display:flex; justify-content:space-between; align-items:center;">
+                    <span class="badge ${img.usedInChapters.length > 0 ? 'badge-ok' : ''}">
+                      ${img.usedInChapters.length > 0 ? `已引用 ${img.usedInChapters.length} 处` : '未引用'}
+                    </span>
+                    <button class="btn" data-preview-img="${idx}" type="button" style="min-height:24px; padding:2px 7px;">预览/插入</button>
+                  </div>
+                </div>
+              </div>
+            `,
+              )
+              .join('')}
+          </div>
+        `
+            : `<div class="empty-state">drafts/figs/ 目录下暂无图片，点击左侧“AI 配图”或上方“AI 生成 3:4 无字底画”即可生成。</div>`
+        }
+      </div>
+    </div>
+  `;
+
+  el('btnRefreshVisuals').addEventListener('click', () => fetchVisualAssets());
+  const btnGenCover = document.getElementById('btnGenCoverArt');
+  if (btnGenCover) {
+    btnGenCover.addEventListener('click', () => {
+      const bookTitle = v.coverMeta.title || state.project?.projectName || '本书';
+      sendPromptToChat(
+        [
+          `请按 references/typesetting.md 的「出版级双层精装封面」规范，调用 image-generator 为《${bookTitle}》（${v.projectDir}）生成一张 3:4 竖版无字封面底画：`,
+          `- 保存路径：${v.projectDir}/drafts/figs/cover_art.jpg`,
+          `- 严格要求：画面禁止出现任何文字、字母或水印；左 62% 具视觉纵深（铜金 #A77638 光影焦点 + 炭墨/暖调环境），右 38% 平滑羽化至纯白 #FFFFFF 以便叠加矢量竖排书名与卖点。`,
+        ].join('\n'),
+      );
+    });
+  }
+
+  const refreshMockup = () => {
+    el('coverMockupBox').innerHTML = renderCoverMockupHtml(v);
+  };
+
+  el<HTMLSelectElement>('visCoverArt').addEventListener('change', (e) => {
+    state.coverForm.coverArt = (e.target as HTMLSelectElement).value;
+    refreshMockup();
+  });
+  el<HTMLSelectElement>('visCoverLayout').addEventListener('change', (e) => {
+    state.coverForm.coverLayout = (e.target as HTMLSelectElement).value as 'editorial' | 'fullbleed';
+    refreshMockup();
+  });
+  el<HTMLInputElement>('visCoverAccent').addEventListener('input', (e) => {
+    state.coverForm.coverAccent = (e.target as HTMLInputElement).value;
+    refreshMockup();
+  });
+  el<HTMLSelectElement>('visCoverFull').addEventListener('change', (e) => {
+    state.coverForm.cover = (e.target as HTMLSelectElement).value;
+  });
+  el<HTMLInputElement>('visSellingPoints').addEventListener('input', (e) => {
+    state.coverForm.sellingPoints = (e.target as HTMLInputElement).value;
+    refreshMockup();
+  });
+
+  el('btnSaveCoverMeta').addEventListener('click', async () => {
+    try {
+      await app.callServerTool({
+        name: 'update_cover_metadata',
+        arguments: {
+          project_dir: v.projectDir,
+          cover: state.coverForm.cover || undefined,
+          cover_art: state.coverForm.coverArt || undefined,
+          cover_accent: state.coverForm.coverAccent || undefined,
+          selling_points: state.coverForm.sellingPoints || undefined,
+          cover_layout: state.coverForm.coverLayout,
+        },
+      });
+      showBanner('双层封面参数已保存至 book_source.md。');
+      await fetchVisualAssets();
+    } catch (err) {
+      showBanner(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  el('btnSyncCoverToDeliver').addEventListener('click', () => {
+    if (state.coverForm.cover) {
+      state.deliverForm.cover = state.coverForm.cover;
+    }
+    state.activeTab = 'deliver';
+    renderAll();
+    if (!state.registries || state.registries.projectDir !== v.projectDir) {
+      fetchRegistries(true);
+    }
+    showBanner('封面配置已同步至 Stage 6 交付中心。');
+  });
+
+  root.querySelectorAll<HTMLElement>('[data-preview-img]').forEach((node) => {
+    node.addEventListener('click', () => {
+      const idx = Number(node.getAttribute('data-preview-img'));
+      const img = v.images[idx];
+      if (img) openImagePreviewModal(img);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-gen-chap-fig]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.genChapFig);
+      const chap = v.chapterCoverage[idx];
+      if (chap) openChapterFigPromptModal(chap.file, chap.title);
+    });
+  });
+}
+
+/* ==================== Tab 6: Stage 6 交付中心 ==================== */
 function syncDeliverFormFromRegistries(reg: ProjectRegistries) {
   state.deliverForm = {
     title: reg.defaults.title || '',
@@ -1644,6 +2738,7 @@ function renderAll() {
   el('tab-chapters').classList.toggle('hidden', state.activeTab !== 'chapters');
   el('tab-check').classList.toggle('hidden', state.activeTab !== 'check');
   el('tab-registries').classList.toggle('hidden', state.activeTab !== 'registries');
+  el('tab-visuals').classList.toggle('hidden', state.activeTab !== 'visuals');
   el('tab-deliver').classList.toggle('hidden', state.activeTab !== 'deliver');
 
   document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
@@ -1654,6 +2749,7 @@ function renderAll() {
   renderChaptersTab();
   renderCheckTab();
   renderRegistriesTab();
+  renderVisualsTab();
   renderDeliverTab();
 }
 
@@ -1708,6 +2804,10 @@ async function runDeliverableBuild(target: 'docx' | 'epub' | 'html' | 'pdf_sampl
         html_preset: state.deliverForm.htmlPreset,
         page_size: state.deliverForm.pageSize,
         cover: state.deliverForm.cover.trim() || undefined,
+        cover_art: state.coverForm.coverArt.trim() || undefined,
+        cover_accent: state.coverForm.coverAccent.trim() || undefined,
+        selling_points: state.coverForm.sellingPoints.trim() || undefined,
+        cover_layout: state.coverForm.coverLayout,
         strip_cites: state.deliverForm.stripCites,
         regen_pdf_md: state.deliverForm.regenPdfMd,
       },
@@ -1746,6 +2846,7 @@ async function loadProject(projectDir: string) {
       state.selectedStageId = null;
       state.checkResult = null;
       state.registries = null;
+      state.visuals = null;
       state.buildResult = null;
       if (!state.projects.some((p) => p.path === sc.activeProject!.projectDir)) {
         state.projects.unshift({
@@ -1761,6 +2862,8 @@ async function loadProject(projectDir: string) {
       renderAll();
       if (state.activeTab === 'registries' || state.activeTab === 'deliver') {
         fetchRegistries(true);
+      } else if (state.activeTab === 'visuals') {
+        fetchVisualAssets(true);
       }
     }
   } catch (err) {
@@ -1853,13 +2956,20 @@ function wireEvents() {
     const val = (e.target as HTMLSelectElement).value;
     if (val) loadProject(val);
   });
-  el('btnNewBook').addEventListener('click', () => {
-    sendPromptToChat('写一本书：请启动非虚构畅销书创作工坊的版本选择门（V1/V2）与 Stage 0 选题立项。');
+  el('modalClose').addEventListener('click', closeModal);
+  el('modalBackdrop').addEventListener('click', (e) => {
+    if (e.target === el('modalBackdrop')) closeModal();
   });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !el('modalBackdrop').classList.contains('hidden')) {
+      closeModal();
+    }
+  });
+  el('btnNewBook').addEventListener('click', openNewBookWizard);
 
   document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const tab = btn.dataset.tab as 'overview' | 'chapters' | 'check' | 'registries' | 'deliver';
+      const tab = btn.dataset.tab as 'overview' | 'chapters' | 'check' | 'registries' | 'visuals' | 'deliver';
       state.activeTab = tab;
       renderAll();
       if (
@@ -1868,6 +2978,8 @@ function wireEvents() {
         (!state.registries || state.registries.projectDir !== state.project.projectDir)
       ) {
         fetchRegistries(true);
+      } else if (tab === 'visuals' && state.project && (!state.visuals || state.visuals.projectDir !== state.project.projectDir)) {
+        fetchVisualAssets(true);
       }
     });
   });
