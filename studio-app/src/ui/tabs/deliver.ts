@@ -4,6 +4,11 @@ import { openBlurbEditorModal, openHtmlReaderModal } from '../p3modals.js';
 import { openEpubInspectorModal, openPdfInspectorModal } from '../p5modals.js';
 import { openPromoStudioModal } from '../p6modals.js';
 import {
+  openDeliveryPreflightModal,
+  openDocxInspectorModal,
+  startOneClickReleaseMacro,
+} from '../p7modals.js';
+import {
   actions,
   app,
   el,
@@ -103,8 +108,12 @@ export function renderDeliverTab() {
           <button id="btnExportSampleBundle" class="btn" type="button" ${busy ? 'disabled' : ''}>导出试读样章 (前2章)</button>
           <button id="btnExportZip" class="btn" type="button" ${busy ? 'disabled' : ''}>导出全书归档 (.zip)</button>
           <button id="btnResetDeliver" class="btn" type="button" ${busy ? 'disabled' : ''}>重置为项目默认值</button>
-          <button id="btnBuildAll" class="btn btn-primary" type="button" ${busy ? 'disabled' : ''}>
+          <button id="btnPreflight" class="btn" type="button" ${busy ? 'disabled' : ''}>起飞前体检</button>
+          <button id="btnBuildAll" class="btn" type="button" ${busy ? 'disabled' : ''}>
             ${state.buildingTarget === 'all' ? '正在构建全套...' : '一键构建全套交付物'}
+          </button>
+          <button id="btnReleaseMacro" class="btn btn-primary" type="button" ${busy ? 'disabled' : ''}>
+            ${state.buildingTarget === 'macro' ? '发布流水线执行中...' : '一键终极发布'}
           </button>
         </div>
       </div>
@@ -265,6 +274,11 @@ export function renderDeliverTab() {
                   ? `<button class="btn" data-build-target="${actionTarget}" type="button" ${busy ? 'disabled' : ''}>
                       ${state.buildingTarget === actionTarget ? '构建中...' : d.exists ? '重新生成' : '立即生成'}
                     </button>`
+                  : ''
+              }
+              ${
+                d.kind === 'docx' && d.exists && d.path
+                  ? `<button class="btn btn-primary" data-verify-docx="${escapeHtml(d.path)}" data-verify-label="${escapeHtml(d.fileName || d.label)}" type="button">终稿质检</button>`
                   : ''
               }
               ${
@@ -657,6 +671,20 @@ export function renderDeliverTab() {
     renderDeliverTab();
   });
   el('btnBuildAll').addEventListener('click', () => runDeliverableBuild('all'));
+  document.getElementById('btnPreflight')?.addEventListener('click', () => {
+    openDeliveryPreflightModal(reg.projectDir);
+  });
+  document.getElementById('btnReleaseMacro')?.addEventListener('click', () => {
+    startOneClickReleaseMacro();
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-verify-docx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pth = btn.dataset.verifyDocx;
+      const lbl = btn.dataset.verifyLabel || '终稿 DOCX';
+      if (pth) openDocxInspectorModal(reg.projectDir, pth, lbl);
+    });
+  });
 
   root.querySelectorAll<HTMLButtonElement>('[data-build-target]').forEach((btn) => {
     btn.addEventListener('click', () => {

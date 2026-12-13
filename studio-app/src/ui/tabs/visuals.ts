@@ -12,7 +12,7 @@ import {
   showBanner,
   state,
 } from '../state.js';
-import type { VisualAssetsData, VisualImageItem } from '../types.js';
+import type { ChapterSectionInfo, VisualAssetsData, VisualImageItem } from '../types.js';
 
 export const COVER_DESIGN_PRESETS: Array<{
   id: 'oriental' | 'architectural' | 'humanist' | 'prism';
@@ -123,8 +123,8 @@ export async function openImagePreviewModal(img: VisualImageItem) {
         chapters.length > 0
           ? `
         <div class="subcard" style="margin-top:4px;">
-          <div class="subcard-title"><span>插入到章节文稿</span></div>
-          <div class="form-grid" style="margin-bottom:6px;">
+          <div class="subcard-title"><span>按节精准插入章节文稿</span></div>
+          <div class="form-grid" style="margin-bottom:8px;">
             <div class="field">
               <label>目标章节</label>
               <select id="insTargetChap" class="select" style="max-width:none;">
@@ -132,12 +132,27 @@ export async function openImagePreviewModal(img: VisualImageItem) {
               </select>
             </div>
             <div class="field">
+              <label>插入位置模式</label>
+              <select id="insMode" class="select" style="max-width:none;">
+                <option value="after_first_para">紧跟在选定小节首段之后（推荐）</option>
+                <option value="after_heading">紧跟在选定 ## 小节标题下方</option>
+                <option value="end">追加到章节最末尾</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>定位到小节标题 (## / ###)</label>
+              <select id="insTargetSec" class="select" style="max-width:none;">
+                <option value="">正在解析章节小节...</option>
+              </select>
+            </div>
+            <div class="field">
               <label>图注说明 (alt 文本)</label>
               <input id="insCaption" class="input" type="text" value="${escapeHtml(img.name.replace(/\.[^.]+$/, ''))}" />
             </div>
           </div>
+          <div class="fig-md-preview" id="insMdPreview" style="margin-bottom:8px;">![${escapeHtml(img.name.replace(/\.[^.]+$/, ''))}](${escapeHtml(img.relToDrafts)})</div>
           <div class="controls" style="justify-content:flex-end;">
-            <button id="btnDoInsertFig" class="btn btn-primary" type="button">追加 ![图注](${escapeHtml(img.relToDrafts)}) 到章末</button>
+            <button id="btnDoInsertFig" class="btn btn-primary" type="button">按所选位置写入章节</button>
           </div>
         </div>
       `
@@ -145,27 +160,83 @@ export async function openImagePreviewModal(img: VisualImageItem) {
       }
     `;
     el('modalBody').innerHTML = bodyHtml;
+
+    const chapSel = document.getElementById('insTargetChap') as HTMLSelectElement | null;
+    const modeSel = document.getElementById('insMode') as HTMLSelectElement | null;
+    const secSel = document.getElementById('insTargetSec') as HTMLSelectElement | null;
+    const capInp = document.getElementById('insCaption') as HTMLInputElement | null;
+    const mdPrev = document.getElementById('insMdPreview');
+
+    const loadSections = async (chapterPath: string) => {
+      if (!secSel || !state.project) return;
+      secSel.innerHTML = `<option value="">加载小节中...</option>`;
+      try {
+        const sRes = await app.callServerTool({
+          name: 'get_chapter_sections',
+          arguments: { project_dir: state.project.projectDir, chapter_path: chapterPath },
+        });
+        const sSc = sRes.structuredContent as { sections?: ChapterSectionInfo[] } | undefined;
+        const secs = sSc?.sections ?? [];
+        if (secs.length === 0) {
+          secSel.innerHTML = `<option value="">（该章暂无 ## 小节标题，将回退至章末）</option>`;
+        } else {
+          secSel.innerHTML = secs
+            .map(
+              (s) =>
+                `<option value="${s.lineNo}">${escapeHtml(s.heading)}${s.preview ? ` — ${escapeHtml(s.preview.slice(0, 20))}...` : ''}</option>`,
+            )
+            .join('');
+        }
+      } catch {
+        secSel.innerHTML = `<option value="">（读取小节失败，可切换章末追加）</option>`;
+      }
+    };
+
+    if (chapSel && secSel) {
+      loadSections(chapSel.value);
+      chapSel.addEventListener('change', () => loadSections(chapSel.value));
+    }
+    if (modeSel && secSel) {
+      const syncDisabled = () => {
+        secSel.disabled = modeSel.value === 'end';
+      };
+      syncDisabled();
+      modeSel.addEventListener('change', syncDisabled);
+    }
+    if (capInp && mdPrev) {
+      capInp.addEventListener('input', () => {
+        const clean = capInp.value.replace(/[\[\]\r\n]/g, ' ').trim() || '图注';
+        mdPrev.textContent = `![${clean}](${img.relToDrafts})`;
+      });
+    }
+
     const btnInsert = document.getElementById('btnDoInsertFig');
     if (btnInsert) {
       btnInsert.addEventListener('click', async () => {
         const chapPath = el<HTMLSelectElement>('insTargetChap').value;
         const caption = el<HTMLInputElement>('insCaption').value.trim();
+        const mode = (modeSel?.value || 'end') as 'end' | 'after_heading' | 'after_first_para';
+        const secVal = secSel?.value ? Number(secSel.value) : undefined;
+        const effectiveMode = mode !== 'end' && secVal ? mode : 'end';
         if (!caption) {
           showBanner('请填写图注说明。');
           return;
         }
         try {
-          await app.callServerTool({
+          const insRes = await app.callServerTool({
             name: 'insert_figure_to_chapter',
             arguments: {
               project_dir: state.project!.projectDir,
               chapter_path: chapPath,
               image_rel_path: img.relToDrafts,
               caption,
+              insert_mode: effectiveMode,
+              section_line_no: effectiveMode !== 'end' ? secVal : undefined,
             },
           });
+          const insSc = insRes.structuredContent as { positionLabel?: string } | undefined;
           closeModal();
-          showBanner(`已将图片 ${img.name} 插入所选章节。`);
+          showBanner(`已将图片 ${img.name} 插入所选章节（${insSc?.positionLabel || '完成'}）。`);
           await fetchVisualAssets();
         } catch (err) {
           showBanner(`插入失败：${err instanceof Error ? err.message : String(err)}`);

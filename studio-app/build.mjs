@@ -21,11 +21,12 @@ async function build() {
   });
 
   const uiJs = uiBundle.outputFiles[0].text;
+  const cssRaw = await fs.readFile(path.join(__dirname, 'src/ui/styles.css'), 'utf8');
+  const cssMinified = (await esbuild.transform(cssRaw, { loader: 'css', minify: true })).code;
   const htmlTemplate = await fs.readFile(path.join(__dirname, 'src/ui.html'), 'utf8');
-  const finalHtml = htmlTemplate.replace(
-    '<!-- INLINE_SCRIPT -->',
-    () => `<script>\n${uiJs}\n</script>`,
-  );
+  const finalHtml = htmlTemplate
+    .replace('<!-- INLINE_STYLE -->', () => `<style>\n${cssMinified}\n</style>`)
+    .replace('<!-- INLINE_SCRIPT -->', () => `<script>\n${uiJs}\n</script>`);
   await fs.writeFile(path.join(distDir, 'app.html'), finalHtml, 'utf8');
 
   // 2. 打包服务端 ESM 入口（node_modules 保留为 external）

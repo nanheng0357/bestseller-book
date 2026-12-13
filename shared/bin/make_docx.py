@@ -326,11 +326,11 @@ def main():
             elif kind == 'ul':
                 for item in payload:
                     p = doc.add_paragraph(style='List Bullet')
-                    add_runs(p, item)
+                    add_runs(p, _strip_cites(item) if a.strip_cites else item)
             elif kind == 'ol':
                 for item in payload:
                     p = doc.add_paragraph(style='List Number')
-                    add_runs(p, item)
+                    add_runs(p, _strip_cites(item) if a.strip_cites else item)
             else:  # para:段内物理行各成一段(保持原有行为)
                 for pline in payload.split('\n'):
                     if pline.strip():

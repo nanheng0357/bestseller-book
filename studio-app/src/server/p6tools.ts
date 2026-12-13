@@ -14,7 +14,7 @@ import { readBlurbPackage } from './p3tools.js';
 import type { VisualTheme } from './types.js';
 import { assertInsideProject, exists, isDir, resolvePythonCommand } from './utils.js';
 
-async function runInlinePythonJson<T = Record<string, unknown>>(pyCode: string, payload: unknown): Promise<T> {
+export async function runInlinePythonJson<T = Record<string, unknown>>(pyCode: string, payload: unknown): Promise<T> {
   const pyCmd = await resolvePythonCommand();
   const res = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     const child = spawn(pyCmd, ['-c', pyCode], {
@@ -227,7 +227,7 @@ export async function cleanUnusedImages(params: {
 
 export async function batchImportWordlist(params: {
   projectDir: string;
-  kind: 'sources' | 'roster' | 'terms' | 'banned' | 'required';
+  kind: 'sources' | 'roster' | 'terms' | 'banned' | 'required' | 'ai_flavor' | 'jargon';
   rawText: string;
 }) {
   const resolved = path.resolve(params.projectDir);
@@ -237,6 +237,8 @@ export async function batchImportWordlist(params: {
     terms: 'terms.txt',
     banned: 'banned.txt',
     required: 'required.txt',
+    ai_flavor: 'ai_flavor.txt',
+    jargon: 'jargon.txt',
   } as const;
   const targetPath = assertInsideProject(resolved, fileMap[params.kind]);
   const existingRaw = (await exists(targetPath)) ? await fs.readFile(targetPath, 'utf8') : '';
@@ -286,7 +288,7 @@ export async function batchImportWordlist(params: {
       if (existingSet.has(norm)) { skippedDuplicates++; continue; }
       existingSet.add(norm);
       candidateRows.push(norm);
-    } else if (params.kind === 'banned') {
+    } else if (params.kind === 'banned' || params.kind === 'ai_flavor' || params.kind === 'jargon') {
       if (line.startsWith('re:')) regexToVerify.push(line.slice(3).trim());
       if (existingSet.has(line)) { skippedDuplicates++; continue; }
       existingSet.add(line);

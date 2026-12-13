@@ -36,7 +36,7 @@ export const state: {
   canMessage: boolean;
   registries: ProjectRegistries | null;
   loadingRegistries: boolean;
-  regKind: 'sources' | 'roster' | 'terms' | 'banned' | 'required';
+  regKind: 'sources' | 'roster' | 'terms' | 'banned' | 'required' | 'ai_flavor' | 'jargon';
   regStatusFilter: string;
   regSearch: string;
   regAddOpen: boolean;

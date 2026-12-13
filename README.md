@@ -11,8 +11,8 @@
   * **概览与进度图表**：Stage 0–6 门禁流水线、章节字数柱状/累积曲线、目标篇幅预警、`STATUS.md` 状态可视更新、项目一键初始化。
   * **章节、大纲与脚手架**：章节生产矩阵、按 `@part` 分编编排、大纲进度对照与缺失骨架一键批量生成、章节新建/改名/安全调序重编号、双栏沉浸式 Markdown 编辑与主题排版实时预览、全书草稿快照备份与回滚、全书全文检索（`Ctrl+K`）。
   * **脚本审稿与深度体检**：一键运行 V1/V2 `check.py` 与错误行定位跳改、V2 6 维去 AI 味图表与润色前后基线对比、Stage 5 十二项人工审稿门禁清单、`claims.txt` 核心论点管理、引文 `【Sxxx】` 双向交叉体检与章节结构块密度审计。
-  * **五张登记簿与批量纠偏**：完整编辑 `sources.txt` / `roster.txt` / `terms.txt` / `banned.txt` / `required.txt`，支持基于术语表的全书别名纠偏、自定义/正则批量替换与一键撤回。
-  * **四端统一交付与原位试读体检**：一键导出 DOCX、EPUB3、精装 HTML、铜金排版 PDF、合并纯文稿、前 N 章推广试读包及全书归档 `.zip`；四端统一视觉主题（`copper` / `business` / `warm` / `magazine`）与扉页二维码引导图预览；内置 390px 手机 HTML 试读器、PDF 书签/原生预览体检与 EPUB3 Spine/Nav 体检；自动生成 `blurb.md` 配套简介与《交付说明.md》。
+  * **五张登记簿与七大词库闭环**：完整管理 `sources.txt` / `roster.txt` / `terms.txt` / `banned.txt` / `required.txt` / `ai_flavor.txt` / `jargon.txt`，支持批量粘贴导入、跨书复用、规则与正则即时沙盒试跑，以及基于术语表的全书纠偏/正则替换与一键撤回。
+  * **四端统一交付与起飞前体检**：内置 Stage 6 上线前 6 项「起飞前体检 (Preflight)」及「一键终极发布流水线」（体检 → 四端构建与 DOCX/PDF 验收 → 更新交付说明 → ZIP 归档）；支持 DOCX 结构与零引用残留质检 (`verify_docx.py`)、390px 手机 HTML 试读器、PDF 书签/原生预览体检与 EPUB3 Spine/Nav 体检；支持按 `##` 小节精准插图与编辑框出版块快插；自动生成 `blurb.md`、`promo-kit.md`、1080×1440 金句卡及《交付说明.md》。
 
 ## 目录结构
 
@@ -22,15 +22,15 @@ bestseller-book/
 ├── mcp_config.json
 ├── README.md
 ├── assets/logo.svg
-├── shared/bin/                      # 单一源脚本：blocks.py, make_docx/epub/html/pdf_md.py
+├── shared/bin/                      # 单一源脚本：blocks.py, check_common.py, verify_docx.py, make_*.py
 ├── skills/
 │   ├── local-bestseller-book/       # V1 主技能（bin/ 为 shared/bin 薄包装）
 │   └── local-bestseller-book-v2/    # V2 变体技能（含 31 点去 AI 味、check.py 等）
-├── studio-app/                      # MCP App 可视化工作台（TypeScript + Vite/esbuild）
-│   ├── src/server.ts & src/server/  # MCP 工具与后端服务模块
-│   ├── src/ui.ts, ui.html & src/ui/ # 软陶风格 UI 与交互模块
+├── studio-app/                      # MCP App 可视化工作台（TypeScript + esbuild）
+│   ├── src/server.ts & src/server/  # MCP 入口与按领域拆分的 tools/ 后端服务模块
+│   ├── src/ui.ts, ui.html, styles.css & src/ui/ # 软陶风格样式、UI 与交互模块
 │   └── tests/studio.test.mjs        # 端到端 MCP 回归测试
-└── tests/test_shared_bin.py         # Python 共享构建脚本测试
+└── tests/test_shared_bin.py         # Python 共享构建与校验脚本测试
 ```
 
 ## 运行环境依赖

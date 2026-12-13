@@ -30,6 +30,13 @@ async function withMcpClient(fn) {
       );
     });
 
+  const listTools = () =>
+    new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve, reject });
+      proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list', params: {} }) + '\n');
+    });
+
   await new Promise((resolve, reject) => {
     proc.stdout.on('data', (chunk) => {
       buf += chunk.toString('utf8');
@@ -62,7 +69,7 @@ async function withMcpClient(fn) {
   });
 
   try {
-    await fn({ tmpRoot, dataDir, callTool });
+    await fn({ tmpRoot, dataDir, callTool, listTools });
   } finally {
     proc.kill();
     await fs.rm(tmpRoot, { recursive: true, force: true });
@@ -70,7 +77,7 @@ async function withMcpClient(fn) {
 }
 
 test('MCP Studio end-to-end regression suite', async () => {
-  await withMcpClient(async ({ tmpRoot, callTool }) => {
+  await withMcpClient(async ({ tmpRoot, callTool, listTools }) => {
     const projDir = path.join(tmpRoot, 'book');
 
     // 1. Environment probe
@@ -431,6 +438,105 @@ test('MCP Studio end-to-end regression suite', async () => {
     });
     assert.equal(cardRes.structuredContent.quoteCard.ok, true);
     assert.ok(cardRes.structuredContent.quoteCard.dataUrl.startsWith('data:image/png;base64,'));
+
+    // 5m. P7 Modules U–X: Modular tools, CSS inline bundle, preflight, DOCX verify, ai_flavor/jargon & sandbox, section figure insertion
+    const toolsListRes = await listTools();
+    const toolNames = new Set((toolsListRes.tools || []).map((t) => t.name));
+    for (const reqTool of [
+      'open_studio',
+      'run_delivery_preflight',
+      'verify_docx_deliverable',
+      'test_wordlist_rules',
+      'get_chapter_sections',
+      'insert_figure_to_chapter',
+    ]) {
+      assert.ok(toolNames.has(reqTool), `Missing registered tool: ${reqTool}`);
+    }
+
+    const appHtmlTxt = await fs.readFile(path.resolve(__dirname, '../dist/app.html'), 'utf8');
+    assert.ok(appHtmlTxt.includes('.preflight-row') && appHtmlTxt.includes('.sandbox-hit'));
+
+    const docxDeliver = allBuild.structuredContent.buildResult.deliverables.find((d) => d.kind === 'docx');
+    assert.ok(docxDeliver?.exists);
+    // Old 1-chapter DOCX must flag drift against 2-chapter drafts/
+    const staleVerify = await callTool('verify_docx_deliverable', {
+      project_dir: projDir,
+      file_path: docxDeliver.path,
+      expect_stripped: true,
+    });
+    assert.equal(staleVerify.structuredContent.docxInfo.ok, false);
+    assert.ok(staleVerify.structuredContent.docxInfo.errors.some((e) => e.includes('一级章节数不一致')));
+
+    // Rebuild DOCX for current 2 chapters and verify cleanly
+    const freshDocxBuild = await callTool('build_deliverable', {
+      project_dir: projDir,
+      version: 'v2',
+      target: 'docx',
+      title: '回归之书',
+      author: '测试作者',
+      strip_cites: true,
+    });
+    assert.equal(freshDocxBuild.structuredContent.buildResult.allOk, true);
+    const docxVerify = await callTool('verify_docx_deliverable', {
+      project_dir: projDir,
+      file_path: docxDeliver.path,
+      expect_stripped: true,
+    });
+    assert.equal(docxVerify.structuredContent.docxInfo.ok, true);
+    assert.deepEqual(docxVerify.structuredContent.docxInfo.citeLeaks, []);
+
+    const pfRes = await callTool('run_delivery_preflight', { project_dir: projDir });
+    assert.ok(Array.isArray(pfRes.structuredContent.preflight.items));
+    assert.equal(pfRes.structuredContent.preflight.items.length, 7);
+
+    await callTool('update_wordlist_entry', {
+      project_dir: projDir,
+      kind: 'ai_flavor',
+      action: 'add',
+      col1: '总的来说',
+    });
+    await callTool('batch_import_wordlist', {
+      project_dir: projDir,
+      kind: 'jargon',
+      raw_text: '赋能\n底层逻辑',
+    });
+    const sbRes = await callTool('test_wordlist_rules', {
+      project_dir: projDir,
+      sample_text: '总的来说，我们要赋能专注度，构建底层逻辑。',
+    });
+    assert.ok(sbRes.structuredContent.sandboxResult.summary.ai_flavor >= 1);
+    assert.ok(sbRes.structuredContent.sandboxResult.summary.jargon >= 2);
+    assert.ok(sbRes.structuredContent.sandboxResult.summary.terms >= 1);
+
+    const ch1Path = path.join(projDir, 'drafts', '01-第2章-闭环方法.md');
+    await fs.writeFile(
+      ch1Path,
+      '# 第1章 闭环方法\n\n导语内容。\n\n## 第一节 核心机制\n\n机制正文段落。\n\n## 第二节 行动清单\n\n动作内容。\n',
+      'utf8',
+    );
+    const secRes = await callTool('get_chapter_sections', { project_dir: projDir, chapter_path: ch1Path });
+    assert.equal(secRes.structuredContent.sections.length, 2);
+
+    const secPngRes = await callTool('upload_visual_image', {
+      project_dir: projDir,
+      image_base64: hugePngB64,
+      file_name: 'sec_fig.png',
+      kind: 'fig',
+    });
+    const insSecRes = await callTool('insert_figure_to_chapter', {
+      project_dir: projDir,
+      chapter_path: ch1Path,
+      image_rel_path: secPngRes.structuredContent.uploadResult.relToDrafts,
+      caption: '机制示意图',
+      insert_mode: 'after_heading',
+      section_line_no: secRes.structuredContent.sections[0].lineNo,
+    });
+    assert.equal(insSecRes.structuredContent.inserted, true);
+    const updatedCh1 = await fs.readFile(ch1Path, 'utf8');
+    const secIdx = updatedCh1.indexOf('## 第一节 核心机制');
+    const figIdx = updatedCh1.indexOf('![机制示意图](figs/');
+    const sec2Idx = updatedCh1.indexOf('## 第二节 行动清单');
+    assert.ok(secIdx >= 0 && figIdx > secIdx && figIdx < sec2Idx);
 
     // 6. Reset state
     await callTool('reset_studio_state', {});

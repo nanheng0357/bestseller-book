@@ -107,6 +107,30 @@ class SharedBinTests(unittest.TestCase):
                 self.assertIn('@part 第一编 基础', md_txt)
                 self.assertNotIn('【S001】', md_txt)
 
+                # Verify DOCX structure & zero cite leaks
+                v_res = subprocess.run(
+                    [sys.executable, str(SHARED_BIN / 'verify_docx.py'), str(out_dir / 'book.docx'), '--drafts', str(drafts), '--expect-stripped', '--json'],
+                    capture_output=True, text=True, encoding='utf-8',
+                )
+                self.assertEqual(v_res.returncode, 0, f'{label} verify_docx failed:\n{v_res.stdout}\n{v_res.stderr}')
+                v_data = json.loads(v_res.stdout)
+                self.assertTrue(v_data['ok'])
+                self.assertEqual(v_data['citeLeaks'], [])
+                self.assertEqual(v_data['heading1Count'], 3)
+
+            # Verify verify_docx detects leaked citations when built without --strip-cites
+            raw_docx = root / 'unstripped.docx'
+            subprocess.run(
+                [sys.executable, str(V2_BIN / 'make_docx.py'), '--dir', str(drafts), '--title', '未清引用', '--author', '测试', '--output', str(raw_docx)],
+                check=True, capture_output=True, text=True, encoding='utf-8',
+            )
+            leak_res = subprocess.run(
+                [sys.executable, str(SHARED_BIN / 'verify_docx.py'), str(raw_docx), '--expect-stripped', '--json'],
+                capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertNotEqual(leak_res.returncode, 0)
+            self.assertGreater(len(json.loads(leak_res.stdout)['citeLeaks']), 0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -651,11 +651,15 @@ export async function getProjectRegistries(projectDir: string) {
   const termsPath = path.join(resolved, 'terms.txt');
   const bannedPath = path.join(resolved, 'banned.txt');
   const requiredPath = path.join(resolved, 'required.txt');
+  const aiFlavorPath = path.join(resolved, 'ai_flavor.txt');
+  const jargonPath = path.join(resolved, 'jargon.txt');
   const sources = await parseSourcesFile(sourcesPath);
   const roster = await parseRosterFile(rosterPath);
   const terms = await parseTermsFile(termsPath);
   const banned = await parseBannedFile(bannedPath);
   const required = await parseRequiredFile(requiredPath);
+  const aiFlavor = await parseBannedFile(aiFlavorPath);
+  const jargon = await parseBannedFile(jargonPath);
 
   const statusPath = path.join(resolved, 'STATUS.md');
   const statusParsed = (await exists(statusPath))
@@ -725,11 +729,15 @@ export async function getProjectRegistries(projectDir: string) {
     termsPath,
     bannedPath,
     requiredPath,
+    aiFlavorPath,
+    jargonPath,
     sources,
     roster,
     terms,
     banned,
     required,
+    aiFlavor,
+    jargon,
     envStatus: await checkRuntimeEnvironment(false),
     deliverables: await collectDeliverables(resolved),
     coverCandidates,

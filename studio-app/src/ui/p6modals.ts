@@ -150,7 +150,7 @@ export function openCleanUnusedImagesModal(p: ProjectOverview, v: VisualAssetsDa
 /* ==================== Module R1: 词表批量粘贴导入 ==================== */
 export function openBatchImportWordlistModal(
   projectDir: string,
-  kind: 'sources' | 'roster' | 'terms' | 'banned' | 'required',
+  kind: 'sources' | 'roster' | 'terms' | 'banned' | 'required' | 'ai_flavor' | 'jargon',
 ) {
   const hints: Record<typeof kind, { title: string; placeholder: string }> = {
     terms: {
@@ -164,6 +164,14 @@ export function openBatchImportWordlistModal(
     required: {
       title: 'required.txt 必备内容表（每行：触发词 | 必备项1,必备项2）',
       placeholder: '药物 | 遵医嘱,副作用\nre:投资.*建议 | 风险提示',
+    },
+    ai_flavor: {
+      title: 'ai_flavor.txt AI 味禁用表达表（每行一词，支持 re: 开头正则）',
+      placeholder: '总的来说\n综上所述\nre:值得注意的是[，,]',
+    },
+    jargon: {
+      title: 'jargon.txt 行业黑话表（每行一词，支持 re: 开头正则）',
+      placeholder: '赋能\n抓手\n底层逻辑\nre:颗粒度.*',
     },
     sources: {
       title: 'sources.txt 来源表（每行：编号 | 事实陈述 | 来源 | 状态）',

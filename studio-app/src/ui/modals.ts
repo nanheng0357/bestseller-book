@@ -157,6 +157,17 @@ export async function openInlineEditor(
             <button class="editor-tool-btn" data-ed-ins="table" type="button">| 表格</button>
             <button class="editor-tool-btn" data-ed-ins="fig" type="button">![配图]</button>
             <button class="editor-tool-btn" data-ed-ins="cite" type="button">【Sxxx】</button>
+            <div class="editor-snippet-wrap">
+              <button id="btnEditorSnippetMenu" class="editor-tool-btn" type="button">出版块快插 ▾</button>
+              <div id="editorSnippetMenu" class="editor-snippet-menu hidden">
+                <button type="button" data-ed-tpl="insight">📌 核心洞见金句框</button>
+                <button type="button" data-ed-tpl="case">📖 真实人物/案例框</button>
+                <button type="button" data-ed-tpl="pitfall">⚠️ 常见误区警示框</button>
+                <button type="button" data-ed-tpl="compare">📊 三列对比评估表</button>
+                <button type="button" data-ed-tpl="checklist">✅ 本章行动清单节</button>
+                <button type="button" data-ed-tpl="skeleton">🧩 三段式标准章骨架</button>
+              </div>
+            </div>
           </div>
           <div class="controls" style="gap:6px;">
             <span id="editorCharCount" class="badge">${calcMetrics(sc.content)}</span>
@@ -224,6 +235,35 @@ export async function openInlineEditor(
         syncStatsAndPreview();
       });
     });
+
+    const snipBtn = document.getElementById('btnEditorSnippetMenu');
+    const snipMenu = document.getElementById('editorSnippetMenu');
+    if (snipBtn && snipMenu) {
+      snipBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        snipMenu.classList.toggle('hidden');
+      });
+      snipMenu.querySelectorAll<HTMLButtonElement>('[data-ed-tpl]').forEach((itemBtn) => {
+        itemBtn.addEventListener('click', () => {
+          const tplMap: Record<string, string> = {
+            insight: '\n\n> **核心洞见**：真正决定产出上限的，从来不是忙了多少小时，而是连续不受打扰的认知深度。\n\n',
+            case: '\n\n> **案例（真实出处）**：此处填入具名或经脱敏核实的真实案例，包含时间、背景、动作与可验证结果。【S001】\n\n',
+            pitfall: '\n\n!> **常见误区与适用边界**：请勿将本方法直接套用于急性生理疲惫或临床睡眠障碍；若有健康风险，请优先遵医嘱。\n\n',
+            compare: '\n\n| 常见误区 | 背后代价 | 替代可执行动作 |\n|---|---|---|\n| 碎片化高频切换 | 注意力残余损耗 | 设定 90 分钟单任务保护区 |\n| 无边界过度加班 | 精力透支与效率坍塌 | 建立日落关机收尾仪式 |\n\n',
+            checklist: '\n\n## 本章行动清单\n\n1. 在日历上划出明天的第一个 60 分钟深度区块。\n2. 关闭非紧急社交软件推送。\n3. 今晚睡前写下明天唯一必须推进的核心任务。\n\n',
+            skeleton: '\n\n## 一、反直觉的现象与代价\n\n在此用生活化场景切入痛点。\n\n## 二、背后的底层机制\n\n在此拆解研究证据与因果机制。\n\n## 三、普通人明天就能用的三步动作\n\n1. 第一步：\n2. 第二步：\n3. 第三步：\n\n',
+          };
+          const ins = tplMap[itemBtn.dataset.edTpl || ''] || '';
+          const s = area.selectionStart ?? area.value.length;
+          const e = area.selectionEnd ?? area.value.length;
+          area.value = area.value.slice(0, s) + ins + area.value.slice(e);
+          area.focus();
+          area.setSelectionRange(s + ins.length, s + ins.length);
+          snipMenu.classList.add('hidden');
+          syncStatsAndPreview();
+        });
+      });
+    }
 
     if (lineHint?.lineNo && lineHint.lineNo > 0) {
       const lines = area.value.split('\n');

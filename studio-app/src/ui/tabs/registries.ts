@@ -1,5 +1,6 @@
 import { openGlobalReplaceModal } from '../p3modals.js';
 import { openBatchImportWordlistModal, openCloneConfigModal } from '../p6modals.js';
+import { openWordlistSandboxModal } from '../p7modals.js';
 import { actions, app, el, escapeHtml, openFileInAuxPane, sendPromptToChat, showBanner, state } from '../state.js';
 import type { ProjectRegistries } from '../types.js';
 
@@ -30,6 +31,8 @@ export function renderRegistriesTab() {
   const terms = reg.terms ?? [];
   const banned = reg.banned ?? [];
   const required = reg.required ?? [];
+  const aiFlavor = reg.aiFlavor ?? [];
+  const jargon = reg.jargon ?? [];
 
   const statusOptions = isSources
     ? [
@@ -183,15 +186,18 @@ export function renderRegistriesTab() {
         </div>
       `
         : `<div class="empty-state">暂无 terms.txt 术语条目，可点击右上角「+ 新增记录」添加。</div>`;
-  } else if (kind === 'banned') {
-    const filtered = banned.filter((b) => !query || b.pattern.toLowerCase().includes(query));
+  } else if (kind === 'banned' || kind === 'ai_flavor' || kind === 'jargon') {
+    const list = kind === 'banned' ? banned : kind === 'ai_flavor' ? aiFlavor : jargon;
+    const labelName = kind === 'banned' ? 'banned.txt 禁用词' : kind === 'ai_flavor' ? 'ai_flavor.txt AI 味表达' : 'jargon.txt 行业黑话';
+    const colTitle = kind === 'banned' ? '禁用词 / 正则表达式' : kind === 'ai_flavor' ? 'AI 味禁用表达 / 正则' : '黑话或高密度术语 / 正则';
+    const filtered = list.filter((b) => !query || b.pattern.toLowerCase().includes(query));
     tableHtml =
       filtered.length > 0
         ? `
         <div class="table-wrap">
           <table class="reg-table">
             <thead>
-              <tr><th>禁用词 / 正则表达式</th><th style="width:90px;">类型</th><th style="width:76px;">操作</th></tr>
+              <tr><th>${colTitle}</th><th style="width:90px;">类型</th><th style="width:76px;">操作</th></tr>
             </thead>
             <tbody>
               ${filtered
@@ -209,7 +215,7 @@ export function renderRegistriesTab() {
           </table>
         </div>
       `
-        : `<div class="empty-state">暂无 banned.txt 禁用词条目。</div>`;
+        : `<div class="empty-state">暂无 ${labelName} 条目，可点击右上角「+ 新增记录」或「批量粘贴导入」添加。</div>`;
   } else {
     const filtered = required.filter((rq) => !query || `${rq.trigger} ${rq.items}`.toLowerCase().includes(query));
     tableHtml =
@@ -248,19 +254,44 @@ export function renderRegistriesTab() {
           ? 'terms.txt'
           : kind === 'banned'
             ? 'banned.txt'
-            : 'required.txt';
+            : kind === 'ai_flavor'
+              ? 'ai_flavor.txt'
+              : kind === 'jargon'
+                ? 'jargon.txt'
+                : 'required.txt';
 
+  const isSimplePatternKind = kind === 'banned' || kind === 'ai_flavor' || kind === 'jargon';
   const addFormHtml = state.regAddOpen
     ? isWordlist
       ? `
       <div class="subcard" style="margin-bottom:10px;">
         <div class="form-grid" style="margin-bottom:8px;">
           <div class="field">
-            <label>${kind === 'terms' ? '标准词 / 英文豁免词（必填）' : kind === 'banned' ? '禁用词或正则表达式（必填）' : '触发词或正则表达式（必填）'}</label>
-            <input id="wlAddCol1" class="input" type="text" placeholder="${kind === 'terms' ? '例如：注意力残余 / HRV' : kind === 'banned' ? '例如：总的来说 / ^首先[，,]' : '例如：冥想 / 呼吸训练'}" />
+            <label>${
+              kind === 'terms'
+                ? '标准词 / 英文豁免词（必填）'
+                : kind === 'banned'
+                  ? '禁用词或正则表达式（必填）'
+                  : kind === 'ai_flavor'
+                    ? 'AI 味禁用表达或正则（必填）'
+                    : kind === 'jargon'
+                      ? '行业黑话或正则（必填）'
+                      : '触发词或正则表达式（必填）'
+            }</label>
+            <input id="wlAddCol1" class="input" type="text" placeholder="${
+              kind === 'terms'
+                ? '例如：注意力残余 / HRV'
+                : kind === 'banned'
+                  ? '例如：内卷狂魔 / ^首先[，,]'
+                  : kind === 'ai_flavor'
+                    ? '例如：总的来说 / 综上所述'
+                    : kind === 'jargon'
+                      ? '例如：赋能 / 抓手 / 底层逻辑'
+                      : '例如：冥想 / 呼吸训练'
+            }" />
           </div>
           ${
-            kind === 'banned'
+            isSimplePatternKind
               ? `<div class="field" style="justify-content:flex-end;">
                   <label class="check-inline"><input id="wlAddRegex" type="checkbox" /> 作为 Python 正则表达式 (re:)</label>
                 </div>`
@@ -333,6 +364,8 @@ export function renderRegistriesTab() {
             <button class="seg-btn ${kind === 'roster' ? 'active' : ''}" data-reg-kind="roster" type="button">roster (${reg.roster.length})</button>
             <button class="seg-btn ${kind === 'terms' ? 'active' : ''}" data-reg-kind="terms" type="button">terms (${terms.length})</button>
             <button class="seg-btn ${kind === 'banned' ? 'active' : ''}" data-reg-kind="banned" type="button">banned (${banned.length})</button>
+            <button class="seg-btn ${kind === 'ai_flavor' ? 'active' : ''}" data-reg-kind="ai_flavor" type="button">ai_flavor (${aiFlavor.length})</button>
+            <button class="seg-btn ${kind === 'jargon' ? 'active' : ''}" data-reg-kind="jargon" type="button">jargon (${jargon.length})</button>
             <button class="seg-btn ${kind === 'required' ? 'active' : ''}" data-reg-kind="required" type="button">required (${required.length})</button>
           </div>
           ${
@@ -357,6 +390,7 @@ export function renderRegistriesTab() {
           }
           <button id="btnToggleAddReg" class="btn" type="button">${state.regAddOpen ? '收起新增' : '+ 新增记录'}</button>
           <button id="btnBatchImportReg" class="btn" type="button">批量粘贴导入</button>
+          <button id="btnWordlistSandbox" class="btn" type="button">规则沙盒试跑</button>
           <button id="btnCloneRegConfig" class="btn" type="button">从其他书复用</button>
           <button id="btnOpenRegFile" class="btn" type="button">打开原文件</button>
           <button id="btnRefreshReg" class="btn" type="button">刷新</button>
@@ -536,7 +570,7 @@ export function renderRegistriesTab() {
 
   root.querySelectorAll<HTMLButtonElement>('[data-reg-kind]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.regKind = btn.dataset.regKind as 'sources' | 'roster' | 'terms' | 'banned' | 'required';
+      state.regKind = btn.dataset.regKind as 'sources' | 'roster' | 'terms' | 'banned' | 'required' | 'ai_flavor' | 'jargon';
       state.regStatusFilter = 'all';
       state.regAddOpen = false;
       renderRegistriesTab();
@@ -565,12 +599,19 @@ export function renderRegistriesTab() {
             ? reg.termsPath || `${reg.projectDir}/terms.txt`
             : kind === 'banned'
               ? reg.bannedPath || `${reg.projectDir}/banned.txt`
-              : reg.requiredPath || `${reg.projectDir}/required.txt`;
+              : kind === 'ai_flavor'
+                ? reg.aiFlavorPath || `${reg.projectDir}/ai_flavor.txt`
+                : kind === 'jargon'
+                  ? reg.jargonPath || `${reg.projectDir}/jargon.txt`
+                  : reg.requiredPath || `${reg.projectDir}/required.txt`;
     openFileInAuxPane(targetPath);
   });
   el('btnRefreshReg').addEventListener('click', () => actions.fetchRegistries());
   document.getElementById('btnBatchImportReg')?.addEventListener('click', () => {
     openBatchImportWordlistModal(reg.projectDir, kind);
+  });
+  document.getElementById('btnWordlistSandbox')?.addEventListener('click', () => {
+    openWordlistSandboxModal(reg.projectDir);
   });
   document.getElementById('btnCloneRegConfig')?.addEventListener('click', () => {
     openCloneConfigModal(p);

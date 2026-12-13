@@ -114,7 +114,12 @@ export async function buildDeliverable(params: {
       if (flyleafCaption) args.push('--flyleaf-caption', flyleafCaption);
     }
     if (stripFlag) args.push('--strip-cites');
-    await runStep('生成终稿 DOCX', path.join(skillBinDir, 'make_docx.py'), args, outDocx);
+    const docxBuilt = await runStep('生成终稿 DOCX', path.join(skillBinDir, 'make_docx.py'), args, outDocx);
+    if (docxBuilt) {
+      const verifyArgs = [outDocx, '--drafts', 'drafts/'];
+      if (stripFlag) verifyArgs.push('--expect-stripped');
+      await runStep('验收终稿 DOCX', path.join(skillBinDir, 'verify_docx.py'), verifyArgs, outDocx);
+    }
   }
 
   if (want('epub')) {

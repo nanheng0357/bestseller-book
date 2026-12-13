@@ -352,11 +352,15 @@ export interface ProjectRegistries {
   termsPath?: string;
   bannedPath?: string;
   requiredPath?: string;
+  aiFlavorPath?: string;
+  jargonPath?: string;
   sources: SourceEntry[];
   roster: RosterEntry[];
   terms?: TermEntry[];
   banned?: BannedEntry[];
   required?: RequiredEntry[];
+  aiFlavor?: BannedEntry[];
+  jargon?: BannedEntry[];
   envStatus?: EnvStatus;
   deliverables: DeliverableFileInfo[];
   coverCandidates: string[];
@@ -390,6 +394,53 @@ export interface BuildResult {
   allOk: boolean;
   steps: BuildStepResult[];
   deliverables: DeliverableFileInfo[];
+}
+
+export interface PreflightCheckItem {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface DeliveryPreflightResult {
+  passed: boolean;
+  failCount: number;
+  warnCount: number;
+  items: PreflightCheckItem[];
+  checkedAt: string;
+}
+
+export interface DocxVerifyResult {
+  ok: boolean;
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  paragraphCount: number;
+  heading1Count: number;
+  heading2Count: number;
+  tableCount: number;
+  mediaCount: number;
+  expectedChapters: number | null;
+  citeLeaks: string[];
+  todoLeaks: string[];
+  warnings: string[];
+  errors: string[];
+}
+
+export interface WordlistTestMatch {
+  kind: 'terms' | 'banned' | 'required' | 'ai_flavor' | 'jargon';
+  rule: string;
+  matchedText: string;
+  start: number;
+  end: number;
+  suggestion?: string;
+}
+
+export interface ChapterSectionInfo {
+  lineNo: number;
+  heading: string;
+  preview: string;
 }
 
 export interface StudioPayload {
