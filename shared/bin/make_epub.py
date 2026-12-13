@@ -36,7 +36,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blocks import parse_blocks, split_title_body  # noqa: E402
 from blocks import strip_cites as _strip_cites  # noqa: E402
-from blocks import chapter_sort_key  # noqa: E402
+from blocks import chapter_sort_key, load_parts_meta  # noqa: E402
 
 EPUB_THEMES = {
     "copper": {
@@ -81,20 +81,20 @@ EPUB_THEMES = {
 def build_css(theme_name="copper"):
     th = EPUB_THEMES.get(theme_name, EPUB_THEMES["copper"])
     return (
-        f"body {{ font-family: serif; line-height: 1.8; margin: 5%; color: {th['ink']}; }}\n"
+        f"body {{ font-family: serif; line-height: 2.05; margin: 5%; color: {th['ink']}; }}\n"
         f"h1 {{ font-size: 1.5em; text-align: center; margin: 2em 0 1em; color: {th['ink']}; }}\n"
         f"h2 {{ font-size: 1.2em; margin: 1.5em 0 0.8em; color: {th['accent']}; border-bottom: 1px solid {th['line']}; padding-bottom: 0.25em; }}\n"
         f"h3 {{ font-size: 1.08em; margin: 1.2em 0 0.5em; color: {th['ink']}; }}\n"
-        "p { text-indent: 2em; margin: 0.5em 0; text-align: justify; }\n"
+        "p { text-indent: 2em; margin: 0.65em 0; text-align: justify; }\n"
         ".title-page { text-align: center; margin-top: 24%; }\n"
         ".title-page h1 { font-size: 2em; margin-bottom: 0.4em; }\n"
         f".title-page .subtitle {{ font-size: 1.15em; color: {th['accent']}; margin-bottom: 1.2em; }}\n"
         ".title-page .author { margin-top: 1.8em; font-size: 1.1em; }\n"
         ".flyleaf-guide { margin-top: 2.2em; text-align: center; text-indent: 0; }\n"
-        ".flyleaf-guide img { max-width: 150px; height: auto; border-radius: 6px; }\n"
-        ".flyleaf-guide .guide-cap { margin-top: 0.6em; font-size: 0.9em; color: #766f69; line-height: 1.6; }\n"
-        f"blockquote.quote-block {{ margin: 1em 0; padding: 0.65em 0.9em; background: {th['quote_bg']}; border-left: 3px solid {th['line']}; text-indent: 0; }}\n"
-        "blockquote.quote-block p { text-indent: 0; margin: 0.2em 0; }\n"
+        ".flyleaf-guide img { max-width: 82%; width: 420px; height: auto; border-radius: 6px; }\n"
+        ".flyleaf-guide .guide-cap { margin-top: 0.6em; font-size: 0.95em; color: #766f69; line-height: 1.6; }\n"
+        f"blockquote.quote-block {{ margin: 1em 0; padding: 0.75em 0.95em; background: {th['quote_bg']}; border-left: 3px solid {th['line']}; text-indent: 0; }}\n"
+        "blockquote.quote-block p { text-indent: 2em; margin: 0.35em 0; line-height: 1.95; }\n"
         f".warn-block {{ margin: 1em 0; padding: 0.65em 0.9em; background: {th['warn_bg']}; border: 1px solid {th['line']}; border-left: 3px solid {th['warn_accent']}; }}\n"
         ".warn-block p { text-indent: 0; margin: 0.2em 0; }\n"
         "table { border-collapse: collapse; margin: 1em 0; width: 100%; }\n"
@@ -298,6 +298,7 @@ def main():
     ap.add_argument("--subtitle", default="", help="副标题,可选")
     ap.add_argument("--author", default="", help="作者署名")
     ap.add_argument("--theme", default="copper", choices=["copper", "business", "warm", "magazine"], help="视觉配色主题")
+    ap.add_argument("--parts-json", default="", help="分编配置 JSON 路径，可选（默认自动探测 book-meta.json）")
     ap.add_argument("--sample-chapters", type=int, default=0, help="仅打包前 N 章作为试读样本（0=全书）")
     ap.add_argument("--output", required=True, help="输出 .epub 路径")
     ap.add_argument("--cover", default=None, help="封面图片(jpg/png),可选")
@@ -348,9 +349,14 @@ def main():
     with open(os.path.join(epub_dir, "style.css"), "w", encoding="utf-8") as f:
         f.write(build_css(args.theme))
 
+    chap_to_part, part_leads, _meta_theme, _part_order = load_parts_meta(args.parts_json, args.dir, args.output)
     chapters = []
+    spine_entries = []  # [(id_str, fname, title)]
     img_state = ([1], {})
-    for i, fn in enumerate(files, 1):
+    emitted_part = ""
+    part_seq = 0
+    ch_seq = 0
+    for fn in files:
         title, body_lines = split_title_body(os.path.join(args.dir, fn))
         title = title.lstrip("#").strip()
         if args.strip_cites:
@@ -358,13 +364,32 @@ def main():
         if not title:
             print("WARNING: %s 没有章节标题,已跳过" % fn)
             continue
-        fname = "ch%03d.xhtml" % i
+        if fn in chap_to_part and chap_to_part[fn] != emitted_part:
+            emitted_part = chap_to_part[fn]
+            part_seq += 1
+            lead_paras = part_leads.get(emitted_part) or []
+            if args.strip_cites:
+                lead_paras = [_strip_cites(lp) for lp in lead_paras if lp]
+            if lead_paras:
+                pfname = "part%03d.xhtml" % part_seq
+                pheading = "第%d部　%s" % (part_seq, emitted_part)
+                pbody = (
+                    '<div class="part-kicker" style="text-align:center;color:' + EPUB_THEMES.get(args.theme, EPUB_THEMES["copper"])["accent"] + ';letter-spacing:0.15em;font-size:0.85em;margin-top:2em;">PART %02d</div>\n' % part_seq
+                    + "<h1>" + esc(pheading) + "</h1>\n"
+                    + "\n".join("<p>" + esc(lp) + "</p>" for lp in lead_paras)
+                )
+                with open(os.path.join(epub_dir, pfname), "w", encoding="utf-8") as f:
+                    f.write(XHTML_HEAD.format(title=esc(pheading)) + pbody + "\n" + XHTML_TAIL)
+                spine_entries.append(("part%d" % part_seq, pfname, pheading))
+        ch_seq += 1
+        fname = "ch%03d.xhtml" % ch_seq
         body = "<h1>" + esc(title) + "</h1>\n" + "\n".join(
             render_block(b, args.dir, img_state, epub_img_dir) for b in parse_blocks(body_lines)
         )
         with open(os.path.join(epub_dir, fname), "w", encoding="utf-8") as f:
             f.write(XHTML_HEAD.format(title=esc(title)) + body + "\n" + XHTML_TAIL)
         chapters.append((fname, title))
+        spine_entries.append(("ch%d" % ch_seq, fname, title))
     if not chapters:
         print("ERROR: 没有可用章节")
         return 1
@@ -420,7 +445,7 @@ def main():
             f.write(cv)
 
     nav_items = "\n".join(
-        '    <li><a href="%s">%s</a></li>' % (fn, esc(t)) for fn, t in chapters
+        '    <li><a href="%s">%s</a></li>' % (fn, esc(t)) for _iid, fn, t in spine_entries
     )
     nav = (
         XHTML_HEAD.format(title="目录")
@@ -434,7 +459,7 @@ def main():
     ncx_items = "\n".join(
         '    <navPoint id="np%d" playOrder="%d"><navLabel><text>%s</text></navLabel>'
         '<content src="%s"/></navPoint>' % (i, i, esc(t), fn)
-        for i, (fn, t) in enumerate(chapters, 1)
+        for i, (_iid, fn, t) in enumerate(spine_entries, 1)
     )
     with open(os.path.join(epub_dir, "toc.ncx"), "w", encoding="utf-8") as f:
         f.write(
@@ -454,8 +479,8 @@ def main():
         )
         manifest.append('<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>')
     manifest.append('<item id="title" href="title.xhtml" media-type="application/xhtml+xml"/>')
-    for i, (fn, _t) in enumerate(chapters, 1):
-        manifest.append('<item id="ch%d" href="%s" media-type="application/xhtml+xml"/>' % (i, fn))
+    for iid, fn, _t in spine_entries:
+        manifest.append('<item id="%s" href="%s" media-type="application/xhtml+xml"/>' % (iid, fn))
     for iname in sorted(img_state[1].values()):
         ext = os.path.splitext(iname)[1].lower()
         manifest.append(
@@ -478,8 +503,8 @@ def main():
         spine.append('<itemref idref="cover"/>')
     spine.append('<itemref idref="title"/>')
     spine.append('<itemref idref="nav"/>')
-    for i in range(1, len(chapters) + 1):
-        spine.append('<itemref idref="ch%d"/>' % i)
+    for iid, _fn, _t in spine_entries:
+        spine.append('<itemref idref="%s"/>' % iid)
 
     with open(os.path.join(epub_dir, "content.opf"), "w", encoding="utf-8") as f:
         f.write(
@@ -515,7 +540,7 @@ def main():
     shutil.rmtree(stage, ignore_errors=True)
     print("EPUB 已生成: %s (%d 章)" % (out, len(chapters)))
 
-    ok, vmsgs = verify_epub(out, expect_chapters=len(chapters))
+    ok, vmsgs = verify_epub(out, expect_chapters=len(spine_entries))
     for m in vmsgs:
         print(("OK: " if ok else "ERROR: ") + m)
     return 0 if ok else 1

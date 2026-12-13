@@ -25,7 +25,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from blocks import parse_blocks, split_title_body, strip_cites as _strip, chapter_sort_key, PART_NUM_RE  # noqa: E402
+from blocks import parse_blocks, split_title_body, strip_cites as _strip, chapter_sort_key, PART_NUM_RE, load_parts_meta  # noqa: E402
 
 MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
 CARD_H2_KEYS = ("练习", "工具", "行动清单", "表格", "清单", "自测", "工作表")
@@ -175,18 +175,25 @@ html[data-theme="night"] body::before{background:none}
 .chap-grp{display:inline-block;font-size:11.5px;letter-spacing:.18em;color:var(--accent2);border:1px solid var(--accent2);border-radius:999px;padding:4px 12px;margin-bottom:14px}
 .chap-title{font-size:25px;line-height:1.4;font-weight:700}
 .chap-meta{margin-top:10px;font-size:12.5px;color:var(--muted)}
+.part-lead-card{background:linear-gradient(135deg,var(--card) 0%,var(--soft) 100%);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:18px 20px 16px;margin:0 0 1.6em;box-shadow:0 6px 18px rgba(60,45,20,.06)}
+.part-lead-kicker{font-size:11.5px;letter-spacing:.18em;color:var(--accent2);font-weight:700;margin-bottom:6px}
+.part-lead-title{font-size:18px;font-weight:700;color:var(--ink);margin-bottom:10px;line-height:1.45}
+.part-lead-p{font-size:15.5px;line-height:2.05;text-indent:2em;margin:0 0 .65em;color:var(--ink)}
+.part-lead-p:last-child{margin-bottom:0}
 article{padding:6px 2px 10px}
-article p{font-size:17px;line-height:1.92;text-align:justify;text-justify:inter-ideograph;text-indent:2em;margin:0 0 1.05em}
+article p{font-size:17px;line-height:2.12;text-align:justify;text-justify:inter-ideograph;text-indent:2em;margin:0 0 1.12em}
 html[data-font="0"] article p{font-size:15.5px}html[data-font="1"] article p{font-size:17px}html[data-font="2"] article p{font-size:18.5px}html[data-font="3"] article p{font-size:20px}
-html[data-lh="0"] article p{line-height:1.72}html[data-lh="1"] article p{line-height:1.92}html[data-lh="2"] article p{line-height:2.12}
+html[data-lh="0"] article p{line-height:1.90}html[data-lh="1"] article p{line-height:2.12}html[data-lh="2"] article p{line-height:2.34}
 article h2{font-size:19.5px;line-height:1.5;margin:1.5em 0 .7em;padding-left:12px;position:relative}
 article h2::before{content:"";position:absolute;left:0;top:.18em;bottom:.18em;width:4px;border-radius:2px;background:linear-gradient(180deg,var(--accent2),var(--accent))}
 article h2.card-h2{background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:10px 14px 10px 20px}
 article h3{font-size:17px;margin:1.3em 0 .6em}
 article strong{background:linear-gradient(transparent 62%,var(--glow) 62%);padding:0 1px}
 article blockquote{background:var(--card);border-left:4px solid var(--accent2);border-radius:0 9px 9px 0;box-shadow:0 4px 14px rgba(60,45,20,.07);padding:14px 16px;margin:1.1em 0}
-article blockquote p{text-indent:0;margin:0}
+article blockquote p{text-indent:2em;margin:0 0 .55em;line-height:2.0}
+article blockquote p:last-child{margin-bottom:0}
 article blockquote.warn{border-left-color:var(--accent);background:var(--soft)}
+article blockquote.warn p{text-indent:0;margin:0}
 .list-card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px 12px 34px;margin:1em 0}
 .list-card li{line-height:1.85;margin:.3em 0}
 .list-card li::marker{color:var(--accent2)}
@@ -243,9 +250,9 @@ table.tbl{border-collapse:collapse;width:100%;font-size:14.5px;line-height:1.65}
 #toast{position:fixed;left:50%;bottom:calc(34px + var(--sab));transform:translateX(-50%) translateY(16px);background:rgba(28,24,20,.88);color:#f2ecdf;border-radius:999px;padding:10px 20px;font-size:13.5px;opacity:0;pointer-events:none;transition:all .3s;z-index:90;white-space:nowrap}
 #toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
 #gate{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;background:linear-gradient(160deg,#f4efe6,#e9dfc9);padding:22px}
-#gate .gate-card{position:relative;background:#fffdf8;border:1.5px solid #99763c;border-radius:8px;max-width:420px;width:100%;padding:30px 24px;text-align:center}
+#gate .gate-card{position:relative;background:#fffdf8;border:1.5px solid #99763c;border-radius:8px;max-width:520px;width:100%;padding:32px 24px;text-align:center}
 #gate .gate-card::before{content:"";position:absolute;inset:7px;border:.75px solid #ddd2bd;border-radius:5px;pointer-events:none}
-#gate img{max-width:78%;border-radius:6px}
+#gate img{max-width:92%;border-radius:6px}
 #gate .guide{margin:18px 0 6px;font-size:15px;line-height:2;color:#5c5344;letter-spacing:.08em}
 #gate .gate-btn{margin-top:16px;border:none;border-radius:999px;padding:13px 30px;background:linear-gradient(120deg,#99763c,#9c3227);color:#fff;font-size:15px;cursor:pointer}
 #gate .gate-x{position:absolute;top:10px;right:10px;width:32px;height:32px;border-radius:50%;border:1px solid #ddd2bd;background:#fffdf8;cursor:pointer;font-size:15px;color:#7a6f5f;z-index:2}
@@ -517,6 +524,7 @@ def main():
     ap.add_argument("--sutra-chapters", default="", help="整章经卷装裱的章题关键词，逗号分隔")
     ap.add_argument("--version", default="v1.0")
     ap.add_argument("--sample-chapters", type=int, default=0, help="仅打包前 N 章作为试读样章（0=全书）")
+    ap.add_argument("--parts-json", default="", help="可选：book-meta.json 路径（用于读取 parts 编排与编导语）")
     ap.add_argument("--output", required=True)
     ap.add_argument("--strip-cites", action="store_true")
     args = ap.parse_args()
@@ -530,11 +538,15 @@ def main():
         print("ERROR: 目录下没有找到 .txt/.md 稿件文件")
         return 1
 
+    chap_to_part, part_leads, _meta_theme, _part_order = load_parts_meta(args.parts_json, args.dir, out_abs)
     sutra_keys = [s.strip() for s in args.sutra_chapters.split(",") if s.strip()]
     chapters = []
     src_chars = 0
     editable_total = 0
     current_group = ""
+    emitted_part = ""
+    part_seq = 0
+    pending_part_lead = False
     for fn in files:
         raw_title, body_lines = split_title_body(os.path.join(args.dir, fn))
         title = raw_title.lstrip("#").strip()
@@ -549,7 +561,14 @@ def main():
             current_group = title
             if not body_text:
                 continue
-        if current_group and not is_part:
+        target_part = chap_to_part.get(fn, "") if not is_part else ""
+        if target_part and target_part != emitted_part:
+            emitted_part = target_part
+            part_seq += 1
+            pending_part_lead = True
+        if target_part:
+            g = "第%d部　%s" % (part_seq, emitted_part)
+        elif current_group and not is_part:
             g = current_group
         elif is_part:
             g = title
@@ -569,6 +588,20 @@ def main():
         h = "".join(r.render(b) for b in blocks)
         if any(k in title for k in sutra_keys):
             h = '<div class="sutra-scroll">%s</div>' % h
+        if pending_part_lead and emitted_part:
+            leads = part_leads.get(emitted_part, [])
+            if args.strip_cites:
+                leads = [_strip(lp) for lp in leads if lp]
+            if leads:
+                lead_ps = "".join('<p class="part-lead-p">%s</p>' % md_inline(lp) for lp in leads if lp.strip())
+                part_card = (
+                    '<section class="part-lead-card">'
+                    '<div class="part-lead-kicker">PART %02d · 编导语</div>'
+                    '<div class="part-lead-title">第%d部　%s</div>'
+                    '%s</section>'
+                ) % (part_seq, part_seq, html.escape(emitted_part), lead_ps)
+                h = part_card + h
+            pending_part_lead = False
         plain = re.sub(r"<[^>]+>", "", h)
         src_chars += len(re.sub(r"\s+", "", html.unescape(plain)))
         editable_total += r.editable_tables

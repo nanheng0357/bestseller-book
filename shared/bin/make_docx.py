@@ -22,7 +22,7 @@ from docx.shared import Cm, Pt, RGBColor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blocks import (  # noqa: E402  三端共用块解析
-    parse_blocks, split_title_body, chapter_sort_key)
+    parse_blocks, split_title_body, chapter_sort_key, load_parts_meta)
 from blocks import strip_cites as _strip_cites
 
 BOLD_RE = re.compile(r'\*\*(.+?)\*\*')
@@ -139,7 +139,8 @@ def body_paragraph(doc, text, strip_cites):
         text = _strip_cites(text)
     p = doc.add_paragraph()
     p.paragraph_format.first_line_indent = Pt(24)
-    p.paragraph_format.line_spacing = 1.5
+    p.paragraph_format.line_spacing = 1.75
+    p.paragraph_format.space_after = Pt(6)
     add_runs(p, text)
     return p
 
@@ -150,8 +151,9 @@ def example_block(doc, lines, strip_cites, th=None):
         if strip_cites:
             t = _strip_cites(t)
         p = doc.add_paragraph()
-        p.paragraph_format.first_line_indent = Pt(0)
-        p.paragraph_format.space_after = Pt(2)
+        p.paragraph_format.first_line_indent = Pt(24)
+        p.paragraph_format.line_spacing = 1.65
+        p.paragraph_format.space_after = Pt(4)
         add_runs(p, t)
         set_shading(p, th['quote_bg'])
         set_para_border(p, color=th['border_hex'], sides=('left',))
@@ -216,10 +218,13 @@ def main():
     ap.add_argument('--flyleaf-caption', default='', help='扉页引导图片下方文案，可选')
     ap.add_argument('--theme', default='copper', choices=['copper', 'business', 'warm', 'magazine'],
                     help='出版视觉主题（copper/business/warm/magazine）')
+    ap.add_argument('--parts-json', default='', help='分编配置 JSON 路径，可选（默认自动探测 book-meta.json）')
     ap.add_argument('--strip-cites', action='store_true',
                     help='清除【S001】/【S-new-N】编辑标记(终稿交付用)')
     ap.add_argument('--output', required=True)
     a = ap.parse_args()
+
+    chap_to_part, part_leads, _meta_theme, _part_order = load_parts_meta(a.parts_json, a.dir, a.output)
 
     files = sorted((f for f in os.listdir(a.dir)
                     if f.lower().endswith(('.txt', '.md'))),
@@ -267,7 +272,7 @@ def main():
         qp = doc.add_paragraph()
         qp.alignment = WD_ALIGN_PARAGRAPH.CENTER
         qp.paragraph_format.space_before = Pt(14)
-        qp.add_run().add_picture(a.flyleaf_image, width=Cm(3))
+        qp.add_run().add_picture(a.flyleaf_image, width=Cm(9.5))
         if a.flyleaf_caption and a.flyleaf_caption.strip():
             cap_lines = [p.strip() for p in re.split(r'\r?\n|\|', a.flyleaf_caption) if p.strip()]
             if cap_lines:
@@ -286,11 +291,31 @@ def main():
 
     # 正文
     first_chapter = True
+    emitted_part = ''
+    part_seq = 0
     for f in files:
         title, body_lines = split_title_body(os.path.join(a.dir, f))
         if not title:
             print(f'WARNING: {f} 没有章节标题,已跳过')
             continue
+        if f in chap_to_part and chap_to_part[f] != emitted_part:
+            emitted_part = chap_to_part[f]
+            part_seq += 1
+            lead_paras = part_leads.get(emitted_part) or []
+            if lead_paras:
+                if not first_chapter:
+                    doc.add_page_break()
+                first_chapter = False
+                pk = doc.add_paragraph()
+                pk.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                pk.paragraph_format.space_before = Pt(36)
+                set_font(pk.add_run(f'PART {part_seq:02d}'), size=10, color=th['accent_rgb'])
+                pt = doc.add_paragraph()
+                pt.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                pt.paragraph_format.space_after = Pt(18)
+                set_font(pt.add_run(f'第{part_seq}部　{emitted_part}'), east_asia='黑体', size=20, bold=True)
+                for lp in lead_paras:
+                    body_paragraph(doc, lp, a.strip_cites)
         if not first_chapter:
             doc.add_page_break()
         first_chapter = False

@@ -16,6 +16,8 @@
   ('ul', [items])       `-`/`*`/`+` 无序列表（连续行）
   ('ol', [items])       `1.`/`1)` 有序列表（连续行）
 """
+import json
+import os
 import re
 
 CITE_RE = re.compile(r'【S-new-\d+】|【S\d+】')
@@ -186,3 +188,70 @@ def split_title_body(path):
     else:
         return '', []
     return title, lines[idx + 1:]
+
+
+def load_parts_meta(parts_json='', drafts_dir='', output_path=''):
+    """读取分编配置（book-meta.json）并返回 (chap_to_part, part_leads, meta_theme, part_order)。
+
+    part_leads 将每编的 lead（字符串或段落数组）统一规范为非空段落列表。
+    """
+    chap_to_part = {}
+    part_leads = {}
+    meta_theme = ''
+    part_order = []
+
+    parts_src = (parts_json or '').strip()
+    if not parts_src:
+        cands = []
+        if drafts_dir:
+            cands.append(os.path.dirname(os.path.abspath(drafts_dir.rstrip('/\\'))))
+        if output_path:
+            cands.append(os.path.dirname(os.path.abspath(output_path)))
+        for cand_dir in cands:
+            cand = os.path.join(cand_dir, 'book-meta.json')
+            if os.path.exists(cand):
+                parts_src = cand
+                break
+
+    if not parts_src or not os.path.exists(parts_src):
+        return chap_to_part, part_leads, meta_theme, part_order
+
+    try:
+        with open(parts_src, encoding='utf-8') as fh:
+            pdata = json.load(fh)
+    except Exception:
+        return chap_to_part, part_leads, meta_theme, part_order
+
+    if isinstance(pdata, dict):
+        vt = str(pdata.get('visualTheme') or '').strip().lower()
+        if vt in ('copper', 'business', 'warm', 'magazine'):
+            meta_theme = vt
+        plist = pdata.get('parts') or []
+    elif isinstance(pdata, list):
+        plist = pdata
+    else:
+        plist = []
+
+    if isinstance(plist, list):
+        for item in plist:
+            if not isinstance(item, dict):
+                continue
+            ptitle = str(item.get('title') or '').strip()
+            if not ptitle:
+                continue
+            part_order.append(ptitle)
+            raw_lead = item.get('lead')
+            paras = []
+            if isinstance(raw_lead, str):
+                paras = [p.strip() for p in re.split(r'\r?\n\s*\r?\n', raw_lead) if p.strip()]
+            elif isinstance(raw_lead, list):
+                for p in raw_lead:
+                    if isinstance(p, str) and p.strip():
+                        paras.append(p.strip())
+            if paras:
+                part_leads[ptitle] = paras
+            for ch_fn in (item.get('chapters') or []):
+                if isinstance(ch_fn, str) and ch_fn.strip():
+                    chap_to_part[os.path.basename(ch_fn.strip())] = ptitle
+
+    return chap_to_part, part_leads, meta_theme, part_order

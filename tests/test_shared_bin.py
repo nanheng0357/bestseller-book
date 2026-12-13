@@ -69,7 +69,7 @@ class SharedBinTests(unittest.TestCase):
             qr = figs / 'qr.png'
             Image.new('RGB', (160, 160), (20, 20, 20)).save(qr)
             (root / 'book-meta.json').write_text(
-                json.dumps({'parts': [{'title': '第一编 基础', 'chapters': ['01-第一章.md']}]}),
+                json.dumps({'parts': [{'title': '第一编 基础', 'chapters': ['01-第一章.md'], 'lead': ['这是第一编导语第一段【S002】。', '这是第二段导语。']}]}),
                 encoding='utf-8',
             )
 
@@ -94,6 +94,10 @@ class SharedBinTests(unittest.TestCase):
                     title_xhtml = zf.read('EPUB/title.xhtml').decode('utf-8')
                     self.assertIn('#2F5D8A', css_txt)
                     self.assertIn('副标题测试', title_xhtml)
+                    self.assertIn('EPUB/part001.xhtml', zf.namelist())
+                    part_xhtml = zf.read('EPUB/part001.xhtml').decode('utf-8')
+                    self.assertIn('这是第一编导语第一段', part_xhtml)
+                    self.assertNotIn('【S002】', part_xhtml)
                 with zipfile.ZipFile(out_dir / 'sample.epub', 'r') as szf:
                     ch_files = [n for n in szf.namelist() if n.startswith('EPUB/ch') and n.endswith('.xhtml')]
                     self.assertEqual(len(ch_files), 2)
@@ -102,10 +106,20 @@ class SharedBinTests(unittest.TestCase):
                 self.assertIn('自定义引导<br>换行文案', html_txt)
                 self.assertIn('data-preset="business"', html_txt)
                 self.assertNotIn('初壹书房', html_txt)
+                self.assertIn('part-lead-card', html_txt)
+                self.assertIn('这是第一编导语第一段', html_txt)
+                self.assertNotIn('【S002】', html_txt)
                 md_txt = (out_dir / 'book.md').read_text(encoding='utf-8')
                 self.assertIn('theme: business', md_txt)
                 self.assertIn('@part 第一编 基础', md_txt)
+                self.assertIn('这是第一编导语第一段。', md_txt)
                 self.assertNotIn('【S001】', md_txt)
+                self.assertNotIn('【S002】', md_txt)
+
+                from docx import Document
+                docx_text = '\n'.join(p.text for p in Document(out_dir / 'book.docx').paragraphs)
+                self.assertIn('这是第一编导语第一段。', docx_text)
+                self.assertNotIn('【S002】', docx_text)
 
                 # Verify DOCX structure & zero cite leaks
                 v_res = subprocess.run(

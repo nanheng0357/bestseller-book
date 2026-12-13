@@ -18,9 +18,9 @@ normal.element.rPr.rFonts.set(qn('w:eastAsia'), '宋体')  # 中文
 normal.font.size = Pt(12)                     # 小四
 pf = normal.paragraph_format
 pf.first_line_indent = Pt(24)                 # 首行缩进两个字符（12pt × 2）
-pf.line_spacing = 1.5
+pf.line_spacing = 1.75                        # 舒适书稿行距（与四端对齐）
 pf.space_before = Pt(0)
-pf.space_after = Pt(0)
+pf.space_after = Pt(6)
 ```
 
 ## 标题样式
@@ -53,9 +53,10 @@ def set_para_border(paragraph, color='B8682F', sides=('left',), sz='18'):
         pBdr.append(el)
     pPr.append(pBdr)
 
-# 话术/示例块：浅底 F7F2E8 + 左侧金线，首行不缩进
+# 话术/示例块：浅底 F7F2E8 + 左侧金线，首行缩进 2em（24pt），行距 1.65
 p = doc.add_paragraph('推荐说法（先陈述事实，再给出动作）："先把桌面资料归位，再开始下一项。"')
-p.paragraph_format.first_line_indent = Pt(0)
+p.paragraph_format.first_line_indent = Pt(24)
+p.paragraph_format.line_spacing = 1.65
 set_shading(p, 'F7F2E8')
 set_para_border(p, sides=('left',))
 
@@ -110,10 +111,10 @@ set_para_border(p, sides=('top', 'left', 'bottom', 'right'))
   1. 用 `bin/make_pdf_md.py` 将 `drafts/` 转为该技能的 Markdown 稿件：
    `python <skill_dir>/bin/make_pdf_md.py --dir drafts/ --title "书名" --author "作者" --output 稿件.md [--flyleaf-image 扉页图.png] [--flyleaf-caption "引导文案"]`
    终稿交付构建必须加 `--strip-cites`（清除 `【S001】`/`【S-new-N】` 编辑标记，读者版不带审计标记；样张可不加）
-   （自动处理 front matter＋`@chapter`/`@preface`/`@epilogue` 标记＋第X章前缀剥离；`@part`（编）需手工插入，`##`/`###`、`>`、`!> `、`|`表格原样透传）。格式细节见该技能 `SKILL.md`，示例见其 `examples/sample.md`。
+   （自动处理 front matter＋`@chapter`/`@preface`/`@epilogue` 标记＋第X章前缀剥离；若同目录存在 `book-meta.json` 且其 `parts[]` 配置了 `lead` 编导语，将自动在 PDF `@part` 页、DOCX 分部扉页、EPUB 分部页及 HTML 编首卡四端同步渲染强钩子导语；手动加 `@part` 时紧随其后的首段正文即作为编导语）。格式细节见该技能 `SKILL.md`，示例见其 `examples/sample.md`。
   2. `python ~/.gemini/config/plugins/book-pdf-style/skills/local-book-pdf-style/build.py 稿件.md -o 输出.pdf`（样张加 `--sample`）
   3. `python ~/.gemini/config/plugins/book-pdf-style/skills/local-book-pdf-style/bin/check.py 输出.pdf`，全部通过才交付；未通过则修样式或构建脚本，不交付。
-- 该技能自动处理：双栏目录 + 真实页码 + 全部内部跳转链接、页眉页脚、连续 `""` 自动修成 `"、"`（与本指令的标点铁律一致）、正文首行缩进 2em。
+- 该技能自动处理：双栏目录 + 真实页码 + 全部内部跳转链接、页眉页脚、连续 `""` 自动修成 `"、"`（与本指令的标点铁律一致）、正文与引用块首行缩进 2em 及舒朗行距（正文 leading 22.8pt / 引用块 21.0pt）、版权页高辨识度扉页引导图（最大 `88mm×54mm` 居中展示）。
 - PDF 为精美排版版：用于阅读、审阅、发给他人；需改内容时改文稿后重新构建。
 
 ## 排版样张（Stage 6 门禁）

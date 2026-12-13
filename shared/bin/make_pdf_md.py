@@ -17,7 +17,6 @@
 - @part(编)需手工在输出文件里插入(一本书只需加几行)。
 """
 import argparse
-import json
 import os
 import re
 
@@ -26,7 +25,7 @@ CHAP_RE = re.compile(r'^第[一二三四五六七八九十0-9\s]+章\s*')
 
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from blocks import strip_cites, PART_NUM_RE, chapter_sort_key  # noqa: E402  三端共用
+from blocks import strip_cites, PART_NUM_RE, chapter_sort_key, load_parts_meta  # noqa: E402  三端共用
 
 
 def split_title_body(path):
@@ -83,31 +82,9 @@ def main():
         return 1
 
     # 读取分编与默认主题配置（优先 CLI 参数，其次项目根目录 book-meta.json）
-    chap_to_part = {}
-    meta_theme = ''
-    parts_src = a.parts_json.strip() if a.parts_json else ''
-    if not parts_src:
-        for cand_dir in (
-            os.path.dirname(os.path.abspath(a.dir.rstrip('/\\'))),
-            os.path.dirname(_out_abs),
-        ):
-            cand = os.path.join(cand_dir, 'book-meta.json')
-            if os.path.exists(cand):
-                parts_src = cand
-                break
-    if parts_src and os.path.exists(parts_src):
-        try:
-            with open(parts_src, encoding='utf-8') as pfh:
-                pdata = json.load(pfh)
-            if isinstance(pdata, dict):
-                vt = str(pdata.get('visualTheme') or '').strip().lower()
-                if vt in ('copper', 'business', 'warm', 'magazine'):
-                    meta_theme = vt
-        except Exception:
-            pdata = None
-    else:
-        pdata = None
-
+    chap_to_part, part_leads, meta_theme, _part_order = load_parts_meta(
+        a.parts_json, a.dir, _out_abs
+    )
     effective_theme = (a.theme or meta_theme or 'copper').strip().lower()
 
     out = ['---',
@@ -128,25 +105,6 @@ def main():
             out.append(f'flyleaf_caption: {cap}')
     out += ['---', '']
 
-    if parts_src and os.path.exists(parts_src):
-        try:
-            if pdata is None:
-                with open(parts_src, encoding='utf-8') as pfh:
-                    pdata = json.load(pfh)
-            plist = pdata if isinstance(pdata, list) else (pdata.get('parts') if isinstance(pdata, dict) else [])
-            if isinstance(plist, list):
-                for item in plist:
-                    if not isinstance(item, dict):
-                        continue
-                    ptitle = str(item.get('title') or '').strip()
-                    if not ptitle:
-                        continue
-                    for ch_fn in (item.get('chapters') or []):
-                        if isinstance(ch_fn, str) and ch_fn.strip():
-                            chap_to_part[os.path.basename(ch_fn.strip())] = ptitle
-        except Exception:
-            pass
-
     emitted_part = ''
     for f in files:
         title, body = split_title_body(os.path.join(a.dir, f))
@@ -159,7 +117,10 @@ def main():
         elif f in chap_to_part and chap_to_part[f] != emitted_part:
             emitted_part = chap_to_part[f]
             out += [f'@part {emitted_part}', '']
-            print(f'  [分编] -> @part {emitted_part}')
+            lead_paras = part_leads.get(emitted_part) or []
+            for lp in lead_paras:
+                out += [strip_cites(lp) if a.strip_cites else lp, '']
+            print(f'  [分编] -> @part {emitted_part}' + (f' (含 {len(lead_paras)} 段导语)' if lead_paras else ''))
         if a.strip_cites:
             body = strip_cites(body)
         out += [f'{mark} {t}', '', body, '']
