@@ -43,7 +43,7 @@ export function syncDeliverFormFromRegistries(reg: ProjectRegistries) {
     flyleafImageName: '',
     flyleafCaption: reg.defaults.flyleafCaption || '',
     stripCites: true,
-    regenPdfMd: false,
+    regenPdfMd: Boolean(reg.metaSync?.missingPartLead || reg.metaSync?.bookMetaNewer),
   };
 }
 
@@ -69,7 +69,10 @@ export function renderDeliverTab() {
   const busy = Boolean(state.buildingTarget);
   const br = state.buildResult;
   const env = state.envStatus || reg.envStatus || null;
-  const notePath = `${reg.projectDir.replace(/[\\/]+$/, '')}${reg.projectDir.includes('\\') ? '\\' : '/'}交付说明.md`;
+  const notePath =
+    reg.deliveryNotePath ||
+    `${reg.projectDir.replace(/[\\/]+$/, '')}${reg.projectDir.includes('\\') ? '\\' : '/'}交付说明.md`;
+  const needMetaSyncWarn = Boolean(reg.metaSync?.hasBookSource && (reg.metaSync.missingPartLead || reg.metaSync.bookMetaNewer));
 
   const envBarHtml = env
     ? `
@@ -246,9 +249,18 @@ export function renderDeliverTab() {
       </label>
       <label class="check-inline">
         <input id="dfRegenPdfMd" type="checkbox" ${f.regenPdfMd ? 'checked' : ''} />
-        强制重生成 book_source.md（若已手工插入 @part 分编请勿勾选）
+        重生成 book_source.md（修改了分编/编导语或正文增删时必须勾选）
       </label>
     </div>
+    ${
+      needMetaSyncWarn
+        ? `
+      <div class="toast" style="margin-top:8px; margin-bottom:0; justify-content:space-between;">
+        <span>检测到 <code>book-meta.json</code> 的分编或编导语较 <code>book_source.md</code> 更新，已自动为您勾选「重生成 book_source.md」以同步至 PDF。</span>
+      </div>
+    `
+        : ''
+    }
     </div>
 
     <div class="subcard" style="margin-bottom:14px;">

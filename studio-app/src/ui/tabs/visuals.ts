@@ -12,7 +12,23 @@ import {
   showBanner,
   state,
 } from '../state.js';
-import type { ChapterSectionInfo, VisualAssetsData, VisualImageItem } from '../types.js';
+import type { ChapterSectionInfo, VisualAssetsData, VisualImageItem, VisualTheme } from '../types.js';
+
+export const SVG_DIAGRAM_PATTERNS: Array<{ id: string; label: string; desc: string }> = [
+  { id: 'contrast', label: '正反剪刀差 / 双栏对照', desc: '左右双栏对照框（如失效旧路径 vs 思想主权新路径），清晰突出冲突反差与底线结论' },
+  { id: 'relay', label: '接力拆解链路 / 多步闸门', desc: '横向 3–4 步接力节点流程图，区分机器算力发散层与人类决策收口闸门' },
+  { id: 'matrix', label: '二维象限 / 能力边界矩阵', desc: '带坐标轴的四象限划分或边界内外矩阵，标清可委托区与人类高风险禁区' },
+  { id: 'loop', label: '认知复利回路 / 反馈闭环', desc: '圆形或圆角矩形闭环流转图，呈现输入→压缩→反问→私有资产复利循环' },
+  { id: 'curve', label: '趋势曲线 / 临界拐点图', desc: '简洁干净的双曲线对比坐标图，直观展示随时间或自动化提升出现的反超拐点' },
+  { id: 'pyramid', label: '认知层级 / 过滤漏斗图', desc: '自下而上的金字塔层级或三层过滤漏斗，标清每层动作与筛选口径' },
+];
+
+const THEME_PALETTES: Record<VisualTheme, string> = {
+  copper: '铜金 #A77638 + 炭墨 #1F2326 + 暖象牙卡片 #FAF7F2 + 警戒赭红 #B84A39',
+  business: '深海青蓝 #2F5D8A + 炭黑 #1D252C + 极简灰蓝 #F4F7FA + 琥珀高亮 #C47D2C',
+  warm: '暖陶琥珀 #B66335 + 深褐墨 #2F241D + 暖米卡片 #FCF7F0 + 鼠尾草绿 #5E876F',
+  magazine: '编辑酒红 #992B36 + 纯墨 #1A1A1A + 浅石卡片 #F7F5F2 + 柔灰线框 #DDD6CE',
+};
 
 export const COVER_DESIGN_PRESETS: Array<{
   id: 'oriental' | 'architectural' | 'humanist' | 'prism';
@@ -89,12 +105,40 @@ export async function fetchVisualAssets(forceReset = false) {
 
 export async function openImagePreviewModal(img: VisualImageItem) {
   if (!state.project) return;
+  const isSvg = img.name.toLowerCase().endsWith('.svg');
   openModal(
     `图片预览 · ${img.name}`,
     `<div class="empty-state">正在生成高清预览...</div>`,
-    `<button id="btnImgClose" class="btn" type="button">关闭</button>`,
+    `${isSvg ? `<button id="btnRenderSvgFromPreview" class="btn btn-primary" type="button">渲染为 Retina 2x PNG</button>` : ''}<button id="btnImgClose" class="btn" type="button">关闭</button>`,
   );
   el('btnImgClose').addEventListener('click', closeModal);
+  document.getElementById('btnRenderSvgFromPreview')?.addEventListener('click', async () => {
+    const btn = el<HTMLButtonElement>('btnRenderSvgFromPreview');
+    btn.disabled = true;
+    btn.textContent = '渲染 PNG 中...';
+    try {
+      const rRes = await app.callServerTool({
+        name: 'render_svg_figure',
+        arguments: {
+          project_dir: state.project!.projectDir,
+          svg_path: img.path,
+          output_name: img.name.replace(/\.svg$/i, ''),
+          width: 1600,
+          height: 1200,
+          dpr: 2,
+          force_white_bg: true,
+        },
+      });
+      const rSc = rRes.structuredContent as { svgRender?: { relToDrafts?: string; width?: number; height?: number } } | undefined;
+      closeModal();
+      showBanner(`已将 ${img.name} 渲染为出版级 PNG：${rSc?.svgRender?.relToDrafts || '完成'} (${rSc?.svgRender?.width || 1600}×${rSc?.svgRender?.height || 1200})`);
+      await fetchVisualAssets(true);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '渲染为 Retina 2x PNG';
+      showBanner(`SVG 渲染失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
 
   try {
     const res = await app.callServerTool({
@@ -301,24 +345,44 @@ export function renderCoverMockupHtml(v: VisualAssetsData): string {
 export function openChapterFigPromptModal(chapterFile: string, chapterTitle: string) {
   if (!state.project) return;
   const stem = chapterFile.replace(/\.(md|txt)$/i, '');
-  const defaultOut = `drafts/figs/${stem}-concept.png`;
+  const chapNumMatch = chapterFile.match(/第?\s*(\d+)/) || chapterTitle.match(/第?\s*(\d+)/);
+  const figTag = chapNumMatch ? `FIG. ${chapNumMatch[1].padStart(2, '0')}` : 'FIG.';
+  const defaultOut = `drafts/figs/${stem}-diagram.png`;
+  const activeTheme = (state.project.bookMeta?.visualTheme || 'copper') as VisualTheme;
+  const themePalette = THEME_PALETTES[activeTheme] || THEME_PALETTES.copper;
+
   openModal(
-    `为章节生成纯白底概念图 · ${chapterFile}`,
+    `出版级双引擎配图设计器 · ${chapterFile}`,
     `
-      <div class="field">
-        <label>目标章节</label>
-        <input class="input" type="text" value="${escapeHtml(chapterTitle)} (${escapeHtml(chapterFile)})" readonly />
+      <div class="form-grid" style="margin-bottom:8px;">
+        <div class="field">
+          <label>目标章节</label>
+          <input class="input" type="text" value="${escapeHtml(chapterTitle)} (${escapeHtml(chapterFile)})" readonly />
+        </div>
+        <div class="field">
+          <label>配图生成引擎（非虚构推荐默认 SVG 矢量引擎）</label>
+          <select id="figEngineSel" class="select" style="max-width:none;">
+            <option value="svg" selected>引擎 A：SVG 矢量信息图 + Chrome 2x 渲染（零错字/样式统一，主力）</option>
+            <option value="nano">引擎 B：Nano Banana 3 艺术插画（纯隐喻意象/无密集字画面）</option>
+          </select>
+        </div>
+        <div class="field" id="figArchetypeBox" style="grid-column:1 / -1;">
+          <label>出版图谱结构原型（决定信息排版骨架）</label>
+          <select id="figArchetypeSel" class="select" style="max-width:none;">
+            ${SVG_DIAGRAM_PATTERNS.map((pt) => `<option value="${pt.id}">${escapeHtml(pt.label)} — ${escapeHtml(pt.desc)}</option>`).join('')}
+          </select>
+        </div>
       </div>
       <div class="field">
-        <label>核心概念词（3–6 个简洁中文词，避免长段文字导致错字）</label>
-        <input id="figConceptWords" class="input" type="text" placeholder="例如：听懂 → 闭卷提取 → 独立做对" />
+        <label>图谱核心观点 / 关键标签词（1 句主结论 + 3–6 个极简节点词）</label>
+        <input id="figConceptWords" class="input" type="text" placeholder="例如：发散归机器，收口归自己 | 事实收拢 → 冲突对撞 → 骨架定型 → 签字交付" />
       </div>
       <div class="field">
-        <label>视觉画面构思（可选）</label>
-        <input id="figSceneDesc" class="input" type="text" placeholder="例如：铜金与炭墨极简线条阶梯示意图，纯白底" />
+        <label>数据锚点与补充构图要求（可选，将自动绑定全书「${escapeHtml(activeTheme)}」色板）</label>
+        <input id="figSceneDesc" class="input" type="text" placeholder="例如：突出 40% vs -19% 剪刀差，底部加一行文献出处注脚，#FFFFFF 纯白无框融纸" />
       </div>
       <div class="field">
-        <label>保存文件名</label>
+        <label>保存路径（自动保留 .svg 源码 + 1600×1200 高清 .png）</label>
         <input id="figTargetPath" class="input input-path" type="text" value="${escapeHtml(defaultOut)}" />
       </div>
     `,
@@ -327,28 +391,49 @@ export function openChapterFigPromptModal(chapterFile: string, chapterTitle: str
       <button id="figPromptSend" class="btn btn-primary" type="button" ${state.canMessage ? '' : 'disabled'}>发送生图指令到对话</button>
     `,
   );
+  const engSel = el<HTMLSelectElement>('figEngineSel');
+  const archBox = el('figArchetypeBox');
+  engSel.addEventListener('change', () => {
+    archBox.style.display = engSel.value === 'svg' ? '' : 'none';
+  });
+
   el('figPromptCancel').addEventListener('click', closeModal);
   el('figPromptSend').addEventListener('click', async () => {
+    const engine = engSel.value as 'svg' | 'nano';
+    const archId = el<HTMLSelectElement>('figArchetypeSel').value;
+    const archObj = SVG_DIAGRAM_PATTERNS.find((x) => x.id === archId) || SVG_DIAGRAM_PATTERNS[0];
     const words = el<HTMLInputElement>('figConceptWords').value.trim();
     const desc = el<HTMLInputElement>('figSceneDesc').value.trim();
     const outPath = el<HTMLInputElement>('figTargetPath').value.trim() || defaultOut;
     if (!words && !desc) {
-      showBanner('请填写核心概念词或画面构思。');
+      showBanner('请填写核心观点或构图要求。');
       return;
     }
-    const sep = state.project!.projectDir.includes('\\') ? '\\' : '/';
-    const normalizedOut = outPath.replace(/[\\/]+/g, sep);
-    const fullFigPath = `${state.project!.projectDir.replace(/[\\/]+$/, '')}${sep}${normalizedOut}`;
-    const prompt = [
-      `请按 typesetting.md 的 AI 配图规范调用 image-generator 为项目 ${state.project!.projectDir} 的章节「${chapterTitle}」（${chapterFile}）生成一张章节概念信息图：`,
-      `- 保存路径：${fullFigPath}`,
-      `- 构图与配色：4:3 横版、纯白背景 #FFFFFF（无外框与灰底），铜金 #A77638 + 炭墨 #232323 极简线描信息图风格`,
-      words ? `- 图中大字核心词（严禁额外长句）：${words}` : '',
-      desc ? `- 视觉元素：${desc}` : '',
-      `- 生成后请先读图目视核验无错字与裁切，然后帮我以 ![${words || chapterTitle}](${outPath.replace(/^drafts\//, '')}) 插入对应章节合适位置。`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const cleanOutRel = outPath.replace(/^drafts\//i, '').replace(/\\/g, '/');
+    const outNameStem = cleanOutRel.split('/').pop() || `${stem}-diagram`;
+    const prompt =
+      engine === 'svg'
+        ? [
+            `请以出版级信息图设计师视角，采用【引擎 A：SVG 矢量信息图 + Chrome Retina 2x 渲染】为项目 ${state.project!.projectDir} 的章节「${chapterTitle}」（${chapterFile}）设计并产出插图：`,
+            `- 图谱结构原型：${archObj.label}（${archObj.desc}）`,
+            `- 画布与视觉秩序（严格统一全书风格）：SVG \`viewBox="0 0 1600 1200"\`（4:3 横版），纯白融纸背景 \`#FFFFFF\`（无外部黑框、无灰色背景），全书配色「${themePalette}」`,
+            `- 版面层级：左上眉标 \`${figTag}\` + 右上章节短签；顶部主观点大标题（26–30px 粗体）；主体留白 ≥30% 的精密矢量图形区；底部 12–14px 灰字数据来源注释`,
+            words ? `- 核心观点与节点词（文字简练零错字、禁止长段挤在框内）：${words}` : '',
+            desc ? `- 补充视觉与数据要求：${desc}` : '',
+            `- 执行动作：先读取该章正文确认最精准事实与插图段落，然后生成高质量 SVG 源码并调用 MCP 工具 \`render_svg_figure\`（参数 \`output_name="${outNameStem}"\`, \`width=1600\`, \`height=1200\`, \`dpr=2\`, \`force_white_bg=true\`）保存 \`${cleanOutRel}\` 与 \`.svg\` 源码；随后用 \`read_file\` 读图检查无裁切无重叠后，在章节对应段落下方写入 \`![${words || chapterTitle}](${cleanOutRel})\`。`,
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : [
+            `请按 typesetting.md 的 AI 配图规范调用 image-generator（Nano Banana 3）为项目 ${state.project!.projectDir} 的章节「${chapterTitle}」（${chapterFile}）生成一张艺术隐喻插画：`,
+            `- 保存路径：${state.project!.projectDir}/${outPath.replace(/\\/g, '/')}`,
+            `- 构图与配色：4:3 横版、纯白背景 #FFFFFF（无缝融入纸面，无边框无阴影纸卡片效果），配色参考 ${themePalette}`,
+            words ? `- 核心意象词（画面严禁大段汉字，最多 0–4 个极简点睛字）：${words}` : '- 画面尽量无文字或仅 1–2 个干净大字以防错字',
+            desc ? `- 视觉元素：${desc}` : '',
+            `- 生成后请先用 read_file 读图目视核验无错字与灰框，再以 ![${words || chapterTitle}](${cleanOutRel}) 插入对应章节合适位置。`,
+          ]
+            .filter(Boolean)
+            .join('\n');
     closeModal();
     await sendPromptToChat(prompt);
   });
@@ -384,6 +469,8 @@ export function renderVisualsTab() {
           <input id="visUploadFigFile" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" class="hidden" />
           <button id="btnUploadCoverImg" class="btn" type="button">上传本地封面</button>
           <button id="btnUploadFigImg" class="btn" type="button">上传章节插图</button>
+          <button id="btnPlanAllFigs" class="btn" type="button" ${state.canMessage ? '' : 'disabled'}>AI 规划全书配图</button>
+          <button id="btnComposeOverview" class="btn" type="button">生成总览对比图</button>
           <button id="btnOptimizeImages" class="btn" type="button">图片瘦身压缩</button>
           <button id="btnCleanUnusedImgs" class="btn" type="button">清理废图</button>
           <button id="btnRefreshVisuals" class="btn" type="button">刷新图库</button>
@@ -565,6 +652,59 @@ export function renderVisualsTab() {
   });
 
   el('btnCleanUnusedImgs').addEventListener('click', () => openCleanUnusedImagesModal(p, v));
+  document.getElementById('btnPlanAllFigs')?.addEventListener('click', async () => {
+    const activeTheme = (p.bookMeta?.visualTheme || 'copper') as VisualTheme;
+    const palette = THEME_PALETTES[activeTheme] || THEME_PALETTES.copper;
+    const uncovered = v.chapterCoverage.map((c) => `- ${c.file}（${c.title}）${c.refs.length > 0 ? `[已有 ${c.refs.length} 张]` : '[待配图]'}`).join('\n');
+    const prompt = [
+      `请以一线出版物视觉总监视角，为《${v.coverMeta.title}》（${v.projectDir}）统筹规划全书章节配图方案，严格遵循“逻辑信息图走 SVG 矢量 Retina 2x（\`render_svg_figure\`），封面与纯艺术意象走 Nano Banana 3”双引擎标准：`,
+      `- 统一视觉语言：全书主题「${activeTheme}」（${palette}），统一 \`1600×1200\` 4:3 纯白融纸 \`#FFFFFF\`，统一 \`FIG. XX\` 眉标、观点标题与文献注脚`,
+      `- 当前章节清单：\n${uncovered}`,
+      `- 执行步骤：1) 先输出各章配图清单（图型、引擎选择、核心节点词与插入锚点）供我确认；2) 确认后按清单批量生成 SVG 源码并调用 \`render_svg_figure\` 输出高清 PNG；3) 调用 \`compose_figures_overview\` 合成 \`overview_figs.png\` 并用 \`read_file\` 验收风格一致性，然后写入各章。`,
+    ].join('\n');
+    await sendPromptToChat(prompt);
+  });
+
+  document.getElementById('btnComposeOverview')?.addEventListener('click', async () => {
+    const btn = el<HTMLButtonElement>('btnComposeOverview');
+    btn.disabled = true;
+    btn.textContent = '合成总览中...';
+    try {
+      const res = await app.callServerTool({
+        name: 'compose_figures_overview',
+        arguments: { project_dir: v.projectDir },
+      });
+      const sc = res.structuredContent as {
+        overview?: { outPath: string; relPath: string; count: number; width: number; height: number; sizeBytes: number; dataUrl: string };
+      } | undefined;
+      const ov = sc?.overview;
+      if (!ov) throw new Error('未返回总览图数据');
+      openModal(
+        `全书章节插图总览 (${ov.count} 张 · ${ov.width}×${ov.height})`,
+        `
+          <div style="text-align:center; background:#FAF7F2; border:1px solid var(--border-warm); border-radius:10px; padding:10px;">
+            <img src="${ov.dataUrl}" alt="全书配图总览" style="max-width:100%; max-height:62vh; object-fit:contain; border-radius:6px;" />
+          </div>
+          <div class="chips" style="margin-top:8px;">
+            <span class="badge badge-ok">文件：${escapeHtml(ov.relPath)}</span>
+            <span class="badge">${formatBytes(ov.sizeBytes)}</span>
+          </div>
+        `,
+        `
+          <button id="btnOvOpen" class="btn" type="button">侧边栏打开原图</button>
+          <button id="btnOvClose" class="btn btn-primary" type="button">关闭</button>
+        `,
+      );
+      document.getElementById('btnOvOpen')?.addEventListener('click', () => openFileInAuxPane(ov.outPath));
+      el('btnOvClose').addEventListener('click', closeModal);
+      await fetchVisualAssets();
+    } catch (err) {
+      showBanner(`生成配图总览失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '生成总览对比图';
+    }
+  });
   el('btnGenCoverFull').addEventListener('click', () => {
     const bookTitle = (v.coverMeta.title || state.project?.projectName || '本书').replace(/^[《「]|[》」]$/g, '');
     const subTitle = v.coverMeta.subtitle || '';

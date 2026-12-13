@@ -201,12 +201,15 @@ export function registerDeliverTools(server: McpServer) {
       const storageKey = `ebook-${htmlTitleSlug}-v1`;
       const hasFlyleaf = Boolean(reg.defaults.flyleafImage || bookMeta.flyleafImage);
 
-      const notePath = path.join(resolved, '交付说明.md');
+      const cnNotePath = path.join(resolved, '交付说明.md');
+      const enNotePath = path.join(resolved, 'delivery-note.md');
+      const notePath = (await exists(enNotePath)) && !(await exists(cnNotePath)) ? enNotePath : cnNotePath;
+      const noteDisplayName = path.basename(notePath);
       const prevFields: Record<string, string> = {};
       if (await exists(notePath)) {
         const oldRaw = await fs.readFile(notePath, 'utf8');
         for (const line of oldRaw.split(/\r?\n/)) {
-          const m = line.match(/^[-*]\s*(出版配套包|审稿结论|变更日志|建议)[：:]\s*(.+)$/);
+          const m = line.match(/^[-*]\s*(?:\*\*|)?(出版配套包|审稿结论|变更日志|建议)(?:\*\*|)?[：:]\s*(.+)$/);
           if (m && m[2].trim()) prevFields[m[1]] = m[2].trim();
         }
       }
@@ -226,7 +229,7 @@ export function registerDeliverTools(server: McpServer) {
         `- 作者署名：${finalAuthor}`,
         `- 版本号：${verLabel}`,
         `- 总字数：${overview.stats.totalChars.toLocaleString('zh-CN')} 字 / 章节数：${overview.stats.chapterCount} 篇 / 单章字数区间：${minChars.toLocaleString('zh-CN')}–${maxChars.toLocaleString('zh-CN')} 字`,
-        `- 交付文件：${delivParts.length > 0 ? delivParts.join('、') + ' + 本说明（`交付说明.md`）' : '尚未检测到已构建交付产物，请先在 Stage 6 构建后刷新'}`,
+        `- 交付文件：${delivParts.length > 0 ? delivParts.join('、') + ` + 本说明（\`${noteDisplayName}\`）` : '尚未检测到已构建交付产物，请先在 Stage 6 构建后刷新'}`,
         `- 出版配套包：${prevBlurbVal || (hasRichBlurb ? `已附 \`blurb.md\`（含 200 字版 / 50 字版 / 作者简介）` : blurbMatch ? `已附 \`${blurbMatch}\`` : '待补充（可在 Stage 6 配套简介中填写或由 AI 生成）')}`,
         `- 审稿报告：${reviewMatch ? `\`${reviewMatch}\`` : '待补充'}`,
         `- 编辑标记已清除：终稿 DOCX / PDF / EPUB / HTML 均应以 \`--strip-cites\` 构建，确保正文无 \`【S001】\`/\`【S-new-N】\` 残留。`,
@@ -241,7 +244,7 @@ export function registerDeliverTools(server: McpServer) {
       await fs.writeFile(notePath, noteContent, 'utf8');
       const nextOverview = await buildProjectOverview(resolved);
       return {
-        content: [{ type: 'text', text: `已生成并保存《交付说明.md》` }],
+        content: [{ type: 'text', text: `已生成并保存《${noteDisplayName}》` }],
         structuredContent: {
           notePath,
           content: noteContent,

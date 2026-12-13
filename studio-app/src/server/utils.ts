@@ -224,6 +224,47 @@ export async function generateThumbnailsBatch(imagePaths: string[], maxSide: num
   return {};
 }
 
+let cachedBrowserExe: string | null | undefined = undefined;
+
+export async function findHeadlessBrowserExecutable(): Promise<string | null> {
+  if (cachedBrowserExe !== undefined) return cachedBrowserExe;
+  const candidates: string[] = [];
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData) {
+    const pwDir = path.join(localAppData, 'ms-playwright');
+    const dirs = await fs.readdir(pwDir).catch(() => [] as string[]);
+    for (const d of dirs.sort().reverse()) {
+      if (d.startsWith('chromium-')) {
+        candidates.push(path.join(pwDir, d, 'chrome-win64', 'chrome.exe'));
+        candidates.push(path.join(pwDir, d, 'chrome-linux', 'chrome'));
+      }
+    }
+  }
+  if (process.platform === 'win32') {
+    candidates.push(
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    );
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    );
+  } else {
+    candidates.push('/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge');
+  }
+  for (const p of candidates) {
+    if (await exists(p)) {
+      cachedBrowserExe = p;
+      return p;
+    }
+  }
+  cachedBrowserExe = null;
+  return null;
+}
+
 export async function listDirInfo(targetDir?: string) {
   const drives: string[] = [];
   if (process.platform === 'win32') {

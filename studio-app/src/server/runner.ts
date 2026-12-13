@@ -101,6 +101,8 @@ export async function buildDeliverable(params: {
     return res.code === 0;
   }
 
+  const metaJsonPath = path.join(resolved, 'book-meta.json');
+  const hasMetaJson = await exists(metaJsonPath);
   const want = (t: string) => params.target === 'all' || params.target === t;
 
   if (want('docx')) {
@@ -113,6 +115,7 @@ export async function buildDeliverable(params: {
       args.push('--flyleaf-image', flyleafPath);
       if (flyleafCaption) args.push('--flyleaf-caption', flyleafCaption);
     }
+    if (hasMetaJson) args.push('--parts-json', metaJsonPath);
     if (stripFlag) args.push('--strip-cites');
     const docxBuilt = await runStep('生成终稿 DOCX', path.join(skillBinDir, 'make_docx.py'), args, outDocx);
     if (docxBuilt) {
@@ -132,6 +135,7 @@ export async function buildDeliverable(params: {
       args.push('--flyleaf-image', flyleafPath);
       if (flyleafCaption) args.push('--flyleaf-caption', flyleafCaption);
     }
+    if (hasMetaJson) args.push('--parts-json', metaJsonPath);
     if (stripFlag) args.push('--strip-cites');
     const epubBuilt = await runStep('生成 EPUB 电子书', path.join(skillBinDir, 'make_epub.py'), args, outEpub);
     if (epubBuilt) {
@@ -160,6 +164,7 @@ export async function buildDeliverable(params: {
       args.push('--brand-image', flyleafPath);
       args.push('--brand-guide', flyleafCaption);
     }
+    if (hasMetaJson) args.push('--parts-json', metaJsonPath);
     if (stripFlag) args.push('--strip-cites');
     const htmlBuilt = await runStep('生成精装 HTML 电子书', path.join(skillBinDir, 'make_html.py'), args, outHtml);
     if (htmlBuilt) {
@@ -184,9 +189,9 @@ export async function buildDeliverable(params: {
         mdArgs.push('--flyleaf-image', flyleafPath);
         if (flyleafCaption) mdArgs.push('--flyleaf-caption', flyleafCaption);
       }
-      const metaJsonPath = path.join(resolved, 'book-meta.json');
-      if (await exists(metaJsonPath)) {
-        mdArgs.push('--parts-json', metaJsonPath);
+      const metaJsonPathLocal = hasMetaJson ? metaJsonPath : path.join(resolved, 'book-meta.json');
+      if (await exists(metaJsonPathLocal)) {
+        mdArgs.push('--parts-json', metaJsonPathLocal);
       }
       if (stripFlag) mdArgs.push('--strip-cites');
       mdReady = await runStep('生成 PDF 排版源 Markdown', path.join(skillBinDir, 'make_pdf_md.py'), mdArgs, pdfMdPath);

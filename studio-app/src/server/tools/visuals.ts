@@ -10,7 +10,7 @@ import {
   parseStatusMarkdown,
   toPortableBookSourcePath,
 } from '../metadata.js';
-import { cleanUnusedImages, optimizeProjectImages, renderQuoteCard, uploadVisualImage } from '../p6tools.js';
+import { cleanUnusedImages, composeFiguresOverview, optimizeProjectImages, renderQuoteCard, renderSvgFigure, uploadVisualImage } from '../p6tools.js';
 import { getChapterSections, insertFigureToChapter } from '../p7tools.js';
 import { buildProjectOverview } from '../scanner.js';
 import { assertInsideProject, exists, generateThumbnailsBatch, isDir } from '../utils.js';
@@ -104,6 +104,14 @@ export function registerVisualTools(server: McpServer) {
 
       const rasterPaths = foundImages.filter((i) => !i.name.toLowerCase().endsWith('.svg')).map((i) => i.path);
       const thumbs = await generateThumbnailsBatch(rasterPaths, 420);
+      const svgUrls: Record<string, string> = {};
+      for (const item of foundImages) {
+        if (!item.name.toLowerCase().endsWith('.svg')) continue;
+        const svgRaw = await fs.readFile(item.path, 'utf8').catch(() => '');
+        if (svgRaw.trim()) {
+          svgUrls[item.path] = `data:image/svg+xml;base64,${Buffer.from(svgRaw, 'utf8').toString('base64')}`;
+        }
+      }
 
       const images = foundImages.map((img) => {
         const th = thumbs[img.path];
@@ -111,7 +119,7 @@ export function registerVisualTools(server: McpServer) {
           ...img,
           width: th?.width,
           height: th?.height,
-          thumbUrl: th?.dataUrl || null,
+          thumbUrl: th?.dataUrl || svgUrls[img.path] || null,
           usedInChapters: usedByMap.get(path.resolve(img.path)) ?? [],
         };
       });
@@ -359,6 +367,68 @@ export function registerVisualTools(server: McpServer) {
       return {
         content: [{ type: 'text', text: `已生成金句卡片：${res.fileName}` }],
         structuredContent: { quoteCard: res },
+      };
+    },
+  );
+
+  server.registerTool(
+    'render_svg_figure',
+    {
+      title: '矢量 SVG 转 Retina 2x 出版级信息图 PNG',
+      description: '保存 SVG 矢量源码至 drafts/figs/，并调用本机 Chrome/Edge Headless 以 Retina 2x 分辨率渲染为纯白底 PNG 章节插图（零错字、样式绝对统一）。',
+      inputSchema: {
+        project_dir: z.string(),
+        output_name: z.string().min(1).describe('输出文件名（不含或含扩展名均可，如 ch01-trap-concept）'),
+        svg_code: z.string().optional().describe('完整 <svg ...>...</svg> 源码'),
+        svg_path: z.string().optional().describe('已有本地 .svg 文件路径（如 drafts/figs/ch01.svg）'),
+        width: z.number().int().min(600).max(3200).optional(),
+        height: z.number().int().min(400).max(2400).optional(),
+        dpr: z.number().int().min(1).max(3).optional(),
+        force_white_bg: z.boolean().optional(),
+      },
+      _meta: { ui: { visibility: ['app', 'model'] } },
+    },
+    async (args) => {
+      const res = await renderSvgFigure({
+        projectDir: args.project_dir,
+        outputName: args.output_name,
+        svgCode: args.svg_code,
+        svgPath: args.svg_path,
+        width: args.width,
+        height: args.height,
+        dpr: args.dpr,
+        forceWhiteBg: args.force_white_bg,
+      });
+      return {
+        content: [{ type: 'text', text: `SVG 矢量信息图已渲染输出至 ${res.relToDrafts}（${res.width}×${res.height} @${res.dpr}x，源稿 ${res.relSvgToDrafts}）` }],
+        structuredContent: { svgRender: res },
+      };
+    },
+  );
+
+  server.registerTool(
+    'compose_figures_overview',
+    {
+      title: '合成全书章节插图总览对比图',
+      description: '将 drafts/figs/ 下的章节插图按序拼合为带编号与尺寸的高清网格总览图 overview_figs.png，供出版视觉一致性核验。',
+      inputSchema: {
+        project_dir: z.string(),
+        file_paths: z.array(z.string()).optional(),
+        output_path: z.string().optional(),
+        cols: z.number().int().min(1).max(4).optional(),
+      },
+      _meta: { ui: { visibility: ['app', 'model'] } },
+    },
+    async (args) => {
+      const res = await composeFiguresOverview({
+        projectDir: args.project_dir,
+        filePaths: args.file_paths,
+        outputPath: args.output_path,
+        cols: args.cols,
+      });
+      return {
+        content: [{ type: 'text', text: `已合成全书 ${res.count} 张插图总览网格图：${res.relPath}（${res.width}×${res.height}）` }],
+        structuredContent: { overview: res },
       };
     },
   );

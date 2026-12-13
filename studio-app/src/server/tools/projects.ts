@@ -13,6 +13,7 @@ import {
 } from '../context.js';
 import {
   loadBookMeta,
+  normalizePartLead,
   resolveOrSaveFlyleafImage,
   saveBookMeta,
   syncBookSourceFrontMatter,
@@ -321,7 +322,13 @@ export function registerProjectTools(server: McpServer) {
       description: '仅供 UI 调用：将章节分编分组持久化到 book-meta.json，供章节看板与 make_pdf_md.py 自动生成 @part 使用',
       inputSchema: {
         project_dir: z.string(),
-        parts: z.array(z.object({ title: z.string().min(1), chapters: z.array(z.string()) })),
+        parts: z.array(
+          z.object({
+            title: z.string().min(1),
+            chapters: z.array(z.string()),
+            lead: z.union([z.string(), z.array(z.string())]).optional(),
+          }),
+        ),
       },
       _meta: { ui: { visibility: ['app'] } },
     },
@@ -329,7 +336,14 @@ export function registerProjectTools(server: McpServer) {
       const resolved = path.resolve(project_dir);
       if (!(await isDir(resolved))) throw new Error(`项目目录不存在: ${resolved}`);
       const cleanParts = parts
-        .map((p) => ({ title: p.title.trim(), chapters: p.chapters.map((c) => c.trim()).filter(Boolean) }))
+        .map((p) => {
+          const lead = normalizePartLead(p.lead);
+          return {
+            title: p.title.trim(),
+            chapters: p.chapters.map((c) => c.trim()).filter(Boolean),
+            ...(lead ? { lead } : {}),
+          };
+        })
         .filter((p) => p.title);
       await saveBookMeta(resolved, { parts: cleanParts });
       const overview = await buildProjectOverview(resolved);

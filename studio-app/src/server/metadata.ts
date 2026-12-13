@@ -201,6 +201,23 @@ export async function parseNamingCandidates(projectDir: string, rootFiles: strin
   return results;
 }
 
+export function normalizePartLead(raw: unknown): string[] | undefined {
+  if (typeof raw === 'string') {
+    const paras = raw
+      .split(/\r?\n\s*\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return paras.length > 0 ? paras : undefined;
+  }
+  if (Array.isArray(raw)) {
+    const paras = raw
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean);
+    return paras.length > 0 ? paras : undefined;
+  }
+  return undefined;
+}
+
 export async function loadBookMeta(projectDir: string): Promise<BookMeta> {
   const metaPath = path.join(projectDir, 'book-meta.json');
   if (!(await exists(metaPath))) return {};
@@ -210,10 +227,14 @@ export async function loadBookMeta(projectDir: string): Promise<BookMeta> {
     const parts = Array.isArray(parsed.parts)
       ? parsed.parts
           .filter((p) => p && typeof p.title === 'string' && p.title.trim())
-          .map((p) => ({
-            title: p.title.trim(),
-            chapters: Array.isArray(p.chapters) ? p.chapters.filter((c) => typeof c === 'string' && c.trim()) : [],
-          }))
+          .map((p) => {
+            const lead = normalizePartLead((p as { lead?: unknown }).lead);
+            return {
+              title: p.title.trim(),
+              chapters: Array.isArray(p.chapters) ? p.chapters.filter((c) => typeof c === 'string' && c.trim()) : [],
+              ...(lead ? { lead } : {}),
+            };
+          })
       : undefined;
     const validTheme: VisualTheme | undefined =
       parsed.visualTheme && ['copper', 'business', 'warm', 'magazine'].includes(parsed.visualTheme)
@@ -246,13 +267,25 @@ export async function loadBookMeta(projectDir: string): Promise<BookMeta> {
 export async function saveBookMeta(projectDir: string, patch: BookMeta) {
   const metaPath = path.join(projectDir, 'book-meta.json');
   const prev = await loadBookMeta(projectDir);
+  const cleanParts = patch.parts !== undefined
+    ? patch.parts
+        .filter((p) => p && typeof p.title === 'string' && p.title.trim())
+        .map((p) => {
+          const lead = normalizePartLead((p as { lead?: unknown }).lead);
+          return {
+            title: p.title.trim(),
+            chapters: Array.isArray(p.chapters) ? p.chapters.map((c) => c.trim()).filter(Boolean) : [],
+            ...(lead ? { lead } : {}),
+          };
+        })
+    : prev.parts;
   const merged: BookMeta = {
     title: patch.title !== undefined ? patch.title.trim() : prev.title || '',
     subtitle: patch.subtitle !== undefined ? patch.subtitle.trim() : prev.subtitle || '',
     author: patch.author !== undefined ? patch.author.trim() : prev.author || '',
     flyleafImage: patch.flyleafImage !== undefined ? patch.flyleafImage.trim() : prev.flyleafImage || '',
     flyleafCaption: patch.flyleafCaption !== undefined ? patch.flyleafCaption.trim() : prev.flyleafCaption || '',
-    parts: patch.parts !== undefined ? patch.parts : prev.parts,
+    parts: cleanParts,
     targetTotalChars: patch.targetTotalChars !== undefined ? (patch.targetTotalChars > 0 ? patch.targetTotalChars : undefined) : prev.targetTotalChars,
     minChapterChars: patch.minChapterChars !== undefined ? (patch.minChapterChars > 0 ? patch.minChapterChars : undefined) : prev.minChapterChars,
     maxChapterChars: patch.maxChapterChars !== undefined ? (patch.maxChapterChars > 0 ? patch.maxChapterChars : undefined) : prev.maxChapterChars,

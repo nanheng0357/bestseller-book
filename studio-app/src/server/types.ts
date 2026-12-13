@@ -149,6 +149,7 @@ export interface DeliverableFileInfo {
 export interface BookPart {
   title: string;
   chapters: string[];
+  lead?: string[];
 }
 
 export type VisualTheme = 'copper' | 'business' | 'warm' | 'magazine';

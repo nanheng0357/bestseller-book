@@ -634,7 +634,7 @@ export async function collectDeliverables(resolved: string): Promise<Deliverable
     await pick('docx', '终稿 DOCX', (n) => /\.docx$/i.test(n) && !n.startsWith('~$')),
     await pick('epub', 'EPUB 电子书', (n) => /\.epub$/i.test(n) && !/试读样章/i.test(n)),
     await pick('html', '精装 HTML 电子书', (n) => (/手机精装版.*\.html$/i.test(n) || /\.html$/i.test(n)) && !/试读样章/i.test(n)),
-    await pick('pdf_sample', '排版样张 PDF', (n) => /样张.*\.pdf$/i.test(n)),
+    await pick('pdf_sample', '排版样张 PDF', (n) => n === 'sample_typesetting.pdf' || /样张.*\.pdf$/i.test(n)),
     await pick('pdf', '铜金排版 PDF', (n) => /\.pdf$/i.test(n) && !/样张/i.test(n)),
     await pick('pdf_md', 'PDF 排版源 MD', (n) => n === 'book_source.md' || /稿件\.md$/i.test(n)),
   ];
@@ -758,6 +758,38 @@ export async function getProjectRegistries(projectDir: string) {
   const cleanTitle = rawTitle.replace(/^[《「]|[》」]$/g, '').trim();
   const cleanSub = frontMeta.subtitle || bookMeta.subtitle || '';
 
+  const deliveryNotePath = (await exists(path.join(resolved, 'delivery-note.md'))) && !(await exists(path.join(resolved, '交付说明.md')))
+    ? path.join(resolved, 'delivery-note.md')
+    : path.join(resolved, '交付说明.md');
+
+  const hasBookSource = await exists(bookSourcePath);
+  const metaJsonPath = path.join(resolved, 'book-meta.json');
+  let bookMetaNewer = false;
+  let missingPartLead = false;
+  if (hasBookSource) {
+    const bsRaw = await fs.readFile(bookSourcePath, 'utf8').catch(() => '');
+    const parts = bookMeta.parts ?? [];
+    for (const pt of parts) {
+      if (!bsRaw.includes(`@part ${pt.title}`)) {
+        missingPartLead = true;
+        break;
+      }
+      if (pt.lead && pt.lead.length > 0 && !bsRaw.includes(pt.lead[0].slice(0, 16))) {
+        missingPartLead = true;
+        break;
+      }
+    }
+    if (await exists(metaJsonPath)) {
+      const [bsStat, metaStat] = await Promise.all([
+        fs.stat(bookSourcePath).catch(() => null),
+        fs.stat(metaJsonPath).catch(() => null),
+      ]);
+      if (bsStat && metaStat && metaStat.mtimeMs > bsStat.mtimeMs + 1000) {
+        bookMetaNewer = true;
+      }
+    }
+  }
+
   return {
     projectDir: resolved,
     sourcesPath,
@@ -778,6 +810,12 @@ export async function getProjectRegistries(projectDir: string) {
     deliverables: await collectDeliverables(resolved),
     coverCandidates,
     flyleafCandidates,
+    deliveryNotePath,
+    metaSync: {
+      hasBookSource,
+      bookMetaNewer,
+      missingPartLead,
+    },
     defaults: {
       title: cleanTitle,
       subtitle: cleanSub,

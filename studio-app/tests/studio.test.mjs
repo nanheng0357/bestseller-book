@@ -606,6 +606,58 @@ test('MCP Studio end-to-end regression suite', async () => {
     assert.ok(derivRes.structuredContent.assets.promoCards.length >= 1);
     assert.equal(derivRes.structuredContent.assets.hasPromoKit, true);
 
+    // 5o. Batch 1 Upgrade: parts[].lead preservation, cover upload no double-prefix, SVG 2x render & overview grid, delivery-note reuse
+    const leadPara1 = '这是第一编强钩子导语第一段。';
+    const leadPara2 = '这是第一编强钩子导语第二段。';
+    const partsSaved = await callTool('save_book_parts', {
+      project_dir: projDir,
+      parts: [{ title: '破局篇', chapters: ['01-第2章-闭环方法.md', '02-第一章-聚焦重构.md'], lead: [leadPara1, leadPara2] }],
+    });
+    assert.deepEqual(partsSaved.structuredContent.activeProject.bookMeta.parts[0].lead, [leadPara1, leadPara2]);
+
+    // Triggering save_visual_theme / save_book_targets / build_deliverable MUST NOT strip parts[].lead
+    await callTool('save_visual_theme', { project_dir: projDir, visual_theme: 'warm' });
+    const afterTheme = await callTool('save_book_targets', { project_dir: projDir, target_total_chars: 50000 });
+    assert.deepEqual(afterTheme.structuredContent.activeProject.bookMeta.parts[0].lead, [leadPara1, leadPara2]);
+
+    const upCovRes = await callTool('upload_visual_image', {
+      project_dir: projDir,
+      image_base64: hugePngB64,
+      file_name: 'cover_full.png',
+      kind: 'cover',
+    });
+    assert.equal(path.basename(upCovRes.structuredContent.uploadResult.path), 'cover_full.png');
+
+    const svgSample = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200"><rect width="1600" height="1200" fill="#FFFFFF"/><text x="120" y="160" font-size="36" fill="#1F2326">SVG 测试标题</text></svg>';
+    const svgRenderRes = await callTool('render_svg_figure', {
+      project_dir: projDir,
+      output_name: 'ch01-svgtest',
+      svg_code: svgSample,
+      width: 1600,
+      height: 1200,
+      dpr: 2,
+    });
+    assert.equal(svgRenderRes.structuredContent.svgRender.ok, true);
+    assert.equal(svgRenderRes.structuredContent.svgRender.relToDrafts, 'figs/ch01-svgtest.png');
+    assert.equal(svgRenderRes.structuredContent.svgRender.width, 1600);
+    assert.equal(svgRenderRes.structuredContent.svgRender.height, 1200);
+
+    const visAfterSvg = await callTool('get_visual_assets', { project_dir: projDir });
+    const svgItem = visAfterSvg.structuredContent.visuals.images.find((im) => im.name === 'ch01-svgtest.svg');
+    assert.ok(svgItem && typeof svgItem.thumbUrl === 'string' && svgItem.thumbUrl.startsWith('data:image/svg+xml;base64,'));
+
+    const ovGridRes = await callTool('compose_figures_overview', { project_dir: projDir });
+    assert.equal(ovGridRes.structuredContent.overview.ok, true);
+    assert.ok(ovGridRes.structuredContent.overview.count >= 2);
+    assert.ok(ovGridRes.structuredContent.overview.dataUrl.startsWith('data:image/png;base64,'));
+
+    await fs.writeFile(path.join(projDir, 'delivery-note.md'), '# 《交付说明》\n\n- 建议：保留自定义合规建议。\n', 'utf8');
+    await fs.unlink(path.join(projDir, '交付说明.md')).catch(() => undefined);
+    const dnRes = await callTool('generate_delivery_note', { project_dir: projDir, title: '回归之书', version_label: 'v1.3' });
+    assert.equal(path.basename(dnRes.structuredContent.notePath), 'delivery-note.md');
+    assert.ok(dnRes.structuredContent.content.includes('保留自定义合规建议'));
+    await assert.rejects(() => fs.access(path.join(projDir, '交付说明.md')));
+
     // 6. Reset state
     await callTool('reset_studio_state', {});
     const openFresh = await callTool('open_studio', {});

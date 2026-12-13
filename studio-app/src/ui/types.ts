@@ -50,6 +50,7 @@ export interface ToneReportData {
 export interface BookPart {
   title: string;
   chapters: string[];
+  lead?: string[];
 }
 
 export type VisualTheme = 'copper' | 'business' | 'warm' | 'magazine';
@@ -373,6 +374,12 @@ export interface ProjectRegistries {
   deliverables: DeliverableFileInfo[];
   coverCandidates: string[];
   flyleafCandidates?: string[];
+  deliveryNotePath?: string;
+  metaSync?: {
+    hasBookSource: boolean;
+    bookMetaNewer: boolean;
+    missingPartLead: boolean;
+  };
   defaults: {
     title: string;
     subtitle: string;

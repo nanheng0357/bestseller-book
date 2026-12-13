@@ -4,6 +4,7 @@ import {
   el,
   escapeHtml,
   resetClientStateToInitial,
+  sendPromptToChat,
   showBanner,
   state,
 } from './state.js';
@@ -174,9 +175,10 @@ export function openPartsManagerModal(p: ProjectOverview) {
   let partsDraft: BookPart[] = (p.bookMeta?.parts ?? []).map((pt) => ({
     title: pt.title,
     chapters: [...pt.chapters],
+    lead: Array.isArray(pt.lead) ? [...pt.lead] : pt.lead ? [String(pt.lead)] : [],
   }));
   if (partsDraft.length === 0) {
-    partsDraft = [{ title: '第一编 核心方法论', chapters: [] }];
+    partsDraft = [{ title: '第一编 核心方法论', chapters: [], lead: [] }];
   }
 
   const renderBody = () => {
@@ -192,9 +194,10 @@ export function openPartsManagerModal(p: ProjectOverview) {
           <div class="subcard" style="padding:10px 12px;">
             <div class="subbar" style="margin-bottom:6px;">
               <input class="input" data-part-title="${pIdx}" type="text" value="${escapeHtml(pt.title)}" placeholder="输入分编标题，例如：第一编 认知重构" style="flex:1 1 200px;" />
+              <button class="btn" data-part-ai-lead="${pIdx}" type="button" style="min-height:26px; padding:2px 8px;" ${state.canMessage ? '' : 'disabled'}>AI 起草导语</button>
               <button class="btn" data-part-del="${pIdx}" type="button" style="min-height:26px; padding:2px 8px;">删除本编</button>
             </div>
-            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
               ${p.chapters
                 .map((c) => {
                   const owner = assignedMap.get(c.file);
@@ -209,6 +212,10 @@ export function openPartsManagerModal(p: ProjectOverview) {
                 })
                 .join('')}
             </div>
+            <div class="field" style="margin-bottom:0;">
+              <label style="font-size:11px; color:var(--ink-soft);">编导语 lead（选填 · 强钩子导读，按空行分段；同步渲染于 PDF/DOCX/EPUB/HTML 分部页）</label>
+              <textarea class="textarea-mini" data-part-lead="${pIdx}" rows="3" placeholder="写出扣人心弦的本编悬念钩子与核心阅读收益（2–3 段最佳，空行分隔段落）...">${escapeHtml((pt.lead || []).join('\n\n'))}</textarea>
+            </div>
           </div>
         `,
           )
@@ -220,6 +227,36 @@ export function openPartsManagerModal(p: ProjectOverview) {
       .forEach((inp) => {
         inp.addEventListener('input', () => {
           partsDraft[Number(inp.dataset.partTitle)].title = inp.value;
+        });
+      });
+    el('partsModalContent')
+      .querySelectorAll<HTMLTextAreaElement>('[data-part-lead]')
+      .forEach((ta) => {
+        ta.addEventListener('input', () => {
+          const paras = ta.value
+            .split(/\r?\n\s*\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          partsDraft[Number(ta.dataset.partLead)].lead = paras;
+        });
+      });
+    el('partsModalContent')
+      .querySelectorAll<HTMLButtonElement>('[data-part-ai-lead]')
+      .forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const pIdx = Number(btn.dataset.partAiLead);
+          const pt = partsDraft[pIdx];
+          if (!pt) return;
+          const chapList = pt.chapters
+            .map((cf) => p.chapters.find((c) => c.file === cf)?.title || cf)
+            .join('、');
+          const prompt = [
+            `请为书籍项目 ${p.projectDir}（${p.projectName}）的「${pt.title}」撰写 2–3 段深度抓人、带强悬念钩子的**编导语 (lead)** 并更新写入 \`book-meta.json\` 对应 \`parts[${pIdx}].lead\`（数组格式，每段一个字符串）：`,
+            chapList ? `- 本编包含章节：${chapList}` : '- 暂无已勾选章节，请结合大纲匹配。',
+            `- 写作要求：开篇先甩出直击读者痛点的反问或锐利冲突；中段点透本编打破的错觉；末段给出翻页即得的实战收益；严格禁止虚构人物与“不仅…而且…”“值得注意的是”等 AI 套话。`,
+          ].join('\n');
+          closeModal();
+          await sendPromptToChat(prompt);
         });
       });
     el('partsModalContent')
@@ -248,22 +285,22 @@ export function openPartsManagerModal(p: ProjectOverview) {
   };
 
   openModal(
-    '全书 @part 分编编排器（重生成 book_source.md 时自动保留）',
+    '全书 @part 分编与编导语编排器（同步四端导出）',
     `
       <div class="subbar" style="margin-bottom:0;">
-        <span style="font-size:12px; color:var(--ink-soft);">为章节归属分编，构建 PDF 时自动按编首章插入 <code>@part</code> 标记。</span>
+        <span style="font-size:12px; color:var(--ink-soft);">配置分编标题、归属章节与强钩子编导语（<code>lead</code>），保存后可一键同步生成 PDF / DOCX / EPUB / HTML 分部页。</span>
         <button id="btnAddNewPart" class="btn" type="button">+ 新增分编</button>
       </div>
       <div id="partsModalContent"></div>
     `,
     `
       <button id="btnPartsCancel" class="btn" type="button">取消</button>
-      <button id="btnPartsSave" class="btn btn-primary" type="button">保存分编配置</button>
+      <button id="btnPartsSave" class="btn btn-primary" type="button">保存分编与导语</button>
     `,
   );
   renderBody();
   el('btnAddNewPart').addEventListener('click', () => {
-    partsDraft.push({ title: `第${partsDraft.length + 1}编 新分编`, chapters: [] });
+    partsDraft.push({ title: `第${partsDraft.length + 1}编 新分编`, chapters: [], lead: [] });
     renderBody();
   });
   el('btnPartsCancel').addEventListener('click', closeModal);

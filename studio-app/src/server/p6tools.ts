@@ -1,18 +1,21 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PLUGIN_ROOT } from './context.js';
 import {
   compareChapterNames,
   convertImageBufferToPng,
   extractFirstHeading,
   loadBookMeta,
+  parseBookSourceFrontMatter,
   saveBookMeta,
   syncBookSourceFrontMatter,
 } from './metadata.js';
 import { readBlurbPackage } from './p3tools.js';
 import type { VisualTheme } from './types.js';
-import { assertInsideProject, exists, isDir, resolvePythonCommand } from './utils.js';
+import { assertInsideProject, exists, findHeadlessBrowserExecutable, generateThumbnailsBatch, isDir, resolvePythonCommand } from './utils.js';
 
 export async function runInlinePythonJson<T = Record<string, unknown>>(pyCode: string, payload: unknown): Promise<T> {
   const pyCmd = await resolvePythonCommand();
@@ -63,7 +66,8 @@ export async function uploadVisualImage(params: {
     .replace(/[\\/:*?"<>|\s]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'asset';
 
-  const prefix = params.kind === 'cover' ? 'cover_' : '';
+  const prefix =
+    params.kind === 'cover' && !/^cover[-_]/i.test(baseStem) && !baseStem.startsWith('封面') ? 'cover_' : '';
   const targetExt = srcExt === '.webp' || srcExt === '.gif' ? '.png' : srcExt;
   let destName = `${prefix}${baseStem}${targetExt}`;
   let destPath = assertInsideProject(resolved, path.join('drafts', 'figs', destName));
@@ -184,6 +188,18 @@ export async function cleanUnusedImages(params: {
   const protectedAbs = new Set<string>();
   if (meta.flyleafImage) {
     protectedAbs.add(path.resolve(resolved, meta.flyleafImage).toLowerCase());
+  }
+  const bsPath = path.join(resolved, 'book_source.md');
+  if (await exists(bsPath)) {
+    const bsFm = parseBookSourceFrontMatter(await fs.readFile(bsPath, 'utf8').catch(() => ''));
+    if (bsFm.cover) {
+      protectedAbs.add(path.resolve(resolved, bsFm.cover).toLowerCase());
+      protectedAbs.add(path.resolve(resolved, 'drafts', bsFm.cover).toLowerCase());
+    }
+    if (bsFm.flyleaf_image) {
+      protectedAbs.add(path.resolve(resolved, bsFm.flyleaf_image).toLowerCase());
+      protectedAbs.add(path.resolve(resolved, 'drafts', bsFm.flyleaf_image).toLowerCase());
+    }
   }
 
   // 读取所有章节引用
@@ -566,6 +582,226 @@ export async function renderQuoteCard(params: {
     ok: true,
     fileName: `exports/promo/${fileName}`,
     path: res.outPath,
+    sizeBytes: st.size,
+    dataUrl: res.dataUrl,
+  };
+}
+
+/* ==================== Module Z: SVG Retina 2x 信息图渲染 & 全书配图总览拼图 ==================== */
+
+export async function renderSvgFigure(params: {
+  projectDir: string;
+  outputName: string;
+  svgCode?: string;
+  svgPath?: string;
+  width?: number;
+  height?: number;
+  dpr?: number;
+  forceWhiteBg?: boolean;
+}) {
+  const resolved = path.resolve(params.projectDir);
+  if (!(await isDir(resolved))) {
+    throw new Error(`项目目录不存在: ${resolved}`);
+  }
+
+  const figsDir = path.join(resolved, 'drafts', 'figs');
+  await fs.mkdir(figsDir, { recursive: true });
+
+  let rawSvg = (params.svgCode || '').trim();
+  let sourceSvgFile = '';
+  if (!rawSvg && params.svgPath) {
+    const safeSrc = assertInsideProject(resolved, params.svgPath);
+    if (!(await exists(safeSrc))) {
+      throw new Error(`找不到源 SVG 文件: ${safeSrc}`);
+    }
+    rawSvg = (await fs.readFile(safeSrc, 'utf8')).trim();
+    sourceSvgFile = safeSrc;
+  }
+  if (!rawSvg || !/<svg[\s>]/i.test(rawSvg)) {
+    throw new Error('请提供有效的 SVG 源码或 SVG 文件路径（需包含 <svg> 根元素）');
+  }
+
+  const rawStem = path.basename(params.outputName.trim() || 'figure', path.extname(params.outputName.trim() || 'figure'))
+    .replace(/[\\/:*?"<>|\s]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'figure';
+  const pngOut = assertInsideProject(resolved, path.join('drafts', 'figs', `${rawStem}.png`));
+  const svgOut = sourceSvgFile || assertInsideProject(resolved, path.join('drafts', 'figs', `${rawStem}.svg`));
+
+  await fs.writeFile(svgOut, rawSvg, 'utf8');
+
+  const targetW = Math.max(600, Math.min(3200, Math.round(params.width ?? 1600)));
+  const targetH = Math.max(400, Math.min(2400, Math.round(params.height ?? 1200)));
+  const dpr = Math.max(1, Math.min(3, Math.round(params.dpr ?? 2)));
+  const vpW = Math.max(300, Math.round(targetW / dpr));
+  const vpH = Math.max(200, Math.round(targetH / dpr));
+  const bg = params.forceWhiteBg === false ? 'transparent' : '#FFFFFF';
+
+  const browserExe = await findHeadlessBrowserExecutable();
+  if (!browserExe) {
+    throw new Error(
+      `SVG 已保存至 ${path.relative(resolved, svgOut)}，但本机未找到 Chrome / Edge 浏览器，无法执行 Retina 2x 截图导出 PNG。`,
+    );
+  }
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bsb-svg-'));
+  const htmlPath = path.join(tmpDir, 'render.html');
+  const htmlDoc = [
+    '<!DOCTYPE html>',
+    '<html lang="zh-CN">',
+    '<head><meta charset="UTF-8"><style>',
+    `html,body{margin:0;padding:0;width:100vw;height:100vh;background:${bg};display:flex;align-items:center;justify-content:center;overflow:hidden}`,
+    `svg{width:100%;height:100%;max-width:100%;max-height:100%;display:block;background:${bg}}`,
+    '</style></head>',
+    `<body>${rawSvg}</body>`,
+    '</html>',
+  ].join('');
+  await fs.writeFile(htmlPath, htmlDoc, 'utf8');
+
+  try {
+    const fileUrl = pathToFileURL(htmlPath).href;
+    const args = [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      '--hide-scrollbars',
+      `--force-device-scale-factor=${dpr}`,
+      `--window-size=${vpW},${vpH}`,
+      `--screenshot=${pngOut}`,
+      fileUrl,
+    ];
+    const runRes = await new Promise<{ code: number; stderr: string }>((resolve) => {
+      const child = spawn(browserExe, args, { windowsHide: true });
+      let stderr = '';
+      child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+      child.on('error', (err) => resolve({ code: 1, stderr: String(err) }));
+      child.on('close', (code) => resolve({ code: code ?? 1, stderr }));
+    });
+    if (runRes.code !== 0 || !(await exists(pngOut))) {
+      throw new Error(`无头浏览器导出 PNG 失败: ${runRes.stderr.slice(0, 300)}`);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+
+  const st = await fs.stat(pngOut);
+  const thumbs = await generateThumbnailsBatch([pngOut], 720);
+  const th = thumbs[pngOut];
+  return {
+    ok: true,
+    pngPath: pngOut,
+    svgPath: svgOut,
+    relToDrafts: `figs/${rawStem}.png`,
+    relSvgToDrafts: `figs/${rawStem}.svg`,
+    width: th?.width ?? targetW,
+    height: th?.height ?? targetH,
+    dpr,
+    sizeBytes: st.size,
+    dataUrl: th?.dataUrl || null,
+  };
+}
+
+export async function composeFiguresOverview(params: {
+  projectDir: string;
+  filePaths?: string[];
+  outputPath?: string;
+  cols?: number;
+}) {
+  const resolved = path.resolve(params.projectDir);
+  if (!(await isDir(resolved))) {
+    throw new Error(`项目目录不存在: ${resolved}`);
+  }
+  const figsDir = path.join(resolved, 'drafts', 'figs');
+  let targetFiles: string[] = [];
+  if (params.filePaths && params.filePaths.length > 0) {
+    for (const fp of params.filePaths) {
+      const safe = assertInsideProject(resolved, fp);
+      if (/\.(png|jpe?g|webp)$/i.test(safe) && (await exists(safe))) {
+        targetFiles.push(safe);
+      }
+    }
+  } else if (await isDir(figsDir)) {
+    const entries = (await fs.readdir(figsDir)).sort(compareChapterNames);
+    for (const f of entries) {
+      if (!/\.(png|jpe?g|webp)$/i.test(f)) continue;
+      if (/^(?:cover|flyleaf|overview|封面|扉页|总览)/i.test(f)) continue;
+      targetFiles.push(path.join(figsDir, f));
+    }
+  }
+  if (targetFiles.length === 0) {
+    throw new Error('drafts/figs/ 下尚未找到可用于拼图的章节 PNG/JPG 插图');
+  }
+
+  const outAbs = assertInsideProject(resolved, params.outputPath?.trim() || 'overview_figs.png');
+  const cols = Math.max(1, Math.min(4, Math.round(params.cols ?? (targetFiles.length <= 2 ? targetFiles.length : 3))));
+  const meta = await loadBookMeta(resolved);
+  const bookTitle = meta.title ? `《${meta.title}》` : path.basename(resolved);
+
+  const pyCode = [
+    'import base64, io, json, math, os, sys',
+    'from PIL import Image, ImageDraw, ImageFont',
+    'payload = json.loads(sys.stdin.read())',
+    'paths = payload["paths"]',
+    'cols = max(1, int(payload["cols"]))',
+    'rows = math.ceil(len(paths) / cols)',
+    'cell_w, cell_h, gap, pad = 640, 520, 28, 36',
+    'header_h = 84',
+    'W = pad * 2 + cols * cell_w + (cols - 1) * gap',
+    'H = pad * 2 + header_h + rows * cell_h + (rows - 1) * gap',
+    'canvas = Image.new("RGB", (W, H), "#FAF7F2")',
+    'draw = ImageDraw.Draw(canvas)',
+    'def pick_font(size):',
+    '    for p in ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"):',
+    '        if os.path.exists(p):',
+    '            try: return ImageFont.truetype(p, size)',
+    '            except Exception: pass',
+    '    return ImageFont.load_default()',
+    'f_title = pick_font(28)',
+    'f_cap = pick_font(18)',
+    'f_sub = pick_font(15)',
+    'draw.text((pad, pad + 6), f"{payload[\'title\']} 全书章节插图总览（共 {len(paths)} 张）", font=f_title, fill="#1F2326")',
+    'draw.text((pad, pad + 44), "出版视觉一致性检视：构图节奏 · 白底融纸 · 字体层级 · 配色克制", font=f_sub, fill="#766F69")',
+    'draw.line([pad, pad + header_h - 10, W - pad, pad + header_h - 10], fill="#D9D0C5", width=2)',
+    'for idx, p in enumerate(paths):',
+    '    r, c = divmod(idx, cols)',
+    '    x0 = pad + c * (cell_w + gap)',
+    '    y0 = pad + header_h + r * (cell_h + gap)',
+    '    draw.rounded_rectangle([x0, y0, x0 + cell_w, y0 + cell_h], radius=14, fill="#FFFFFF", outline="#E2D9CE", width=2)',
+    '    try:',
+    '        with Image.open(p) as im0:',
+    '            im = im0.convert("RGB")',
+    '            iw, ih = im.size',
+    '            box_w, box_h = cell_w - 28, cell_h - 68',
+    '            scale = min(box_w / float(iw), box_h / float(ih))',
+    '            nw, nh = max(1, int(iw * scale)), max(1, int(ih * scale))',
+    '            im = im.resize((nw, nh), Image.Resampling.LANCZOS)',
+    '            px = x0 + (cell_w - nw) // 2',
+    '            py = y0 + 14 + (box_h - nh) // 2',
+    '            canvas.paste(im, (px, py))',
+    '            meta_txt = f"{idx + 1:02d}. {os.path.basename(p)}  ({iw}×{ih})"',
+    '    except Exception:',
+    '        meta_txt = f"{idx + 1:02d}. {os.path.basename(p)}  (读取失败)"',
+    '    draw.text((x0 + 16, y0 + cell_h - 38), meta_txt[:48], font=f_cap, fill="#2F241D")',
+    'canvas.save(payload["out_path"], "PNG", optimize=True)',
+    'prev = canvas.copy(); prev.thumbnail((960, 960))',
+    'buf = io.BytesIO(); prev.save(buf, format="PNG")',
+    'print(json.dumps({"width": W, "height": H, "dataUrl": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")}))',
+  ].join('\n');
+
+  const res = await runInlinePythonJson<{ width: number; height: number; dataUrl: string }>(pyCode, {
+    paths: targetFiles,
+    cols,
+    title: bookTitle,
+    out_path: outAbs,
+  });
+  const st = await fs.stat(outAbs);
+  return {
+    ok: true,
+    outPath: outAbs,
+    relPath: path.relative(resolved, outAbs).replace(/\\/g, '/'),
+    count: targetFiles.length,
+    width: res.width,
+    height: res.height,
     sizeBytes: st.size,
     dataUrl: res.dataUrl,
   };

@@ -191,6 +191,27 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
     const ch1AfterFig = await fs.readFile(path.join(bookDir, 'drafts', '01-第一章-闭环方法.md'), 'utf8');
     assert.ok(ch1AfterFig.includes('![diagram](figs/diagram.png)'));
 
+    // 6b. Batch 1: 双引擎配图设计器弹窗 + 总览对比图弹窗 + 分编编导语保存
+    await h.click('[data-gen-chap-fig="0"]');
+    await h.waitFor(`(doc) => doc.querySelector('#figEngineSel')?.value === 'svg' && doc.querySelectorAll('#figArchetypeSel option').length === 6`, 5000, 'dual engine fig modal');
+    await h.click('#figPromptCancel');
+    await h.waitFor(`(doc) => doc.querySelector('#modalBackdrop').classList.contains('hidden')`, 5000, 'fig modal closed');
+
+    await h.click('#btnComposeOverview');
+    await h.waitFor(`(doc) => doc.querySelector('#btnOvClose') !== null`, 15000, 'overview modal');
+    await h.click('#btnOvClose');
+    await h.waitFor(`(doc) => doc.querySelector('#modalBackdrop').classList.contains('hidden')`, 5000, 'overview modal closed');
+
+    await h.click('.tab-btn[data-tab="chapters"]');
+    await h.waitFor(`(doc) => doc.querySelector('#btnManageParts') !== null`, 5000, 'chapters tab');
+    await h.click('#btnManageParts');
+    await h.waitFor(`(doc) => doc.querySelector('[data-part-lead="0"]') !== null`, 5000, 'parts lead textarea');
+    await h.fill('[data-part-lead="0"]', 'E2E 编导语首段。\n\nE2E 编导语次段。');
+    await h.click('#btnPartsSave');
+    await h.waitFor(`(doc) => doc.querySelector('#modalBackdrop').classList.contains('hidden')`, 8000, 'parts lead saved');
+    const savedMeta = JSON.parse(await fs.readFile(path.join(bookDir, 'book-meta.json'), 'utf8'));
+    assert.deepEqual(savedMeta.parts[0].lead, ['E2E 编导语首段。', 'E2E 编导语次段。']);
+
     // 7. 交付 Tab + Preflight + 衍生资产库 + 一键初始化恢复空态 (V + Z4)
     await h.click('.tab-btn[data-tab="deliver"]');
     await h.waitFor(`(doc) => doc.querySelector('#btnPreflight') !== null`, 8000, 'deliver tab');

@@ -66,7 +66,7 @@ description: 创作非虚构图书的完整执行指令：从版本选择门（V
 输出：终稿（+ 审稿报告，如有）。
 
 ### Stage 6 交付
-0. 封面与配图确认：向用户确认封面与章节配图方案——（A）用户已有图片；（B）AI 自动配图（调用内置 `image-generator` / Nano Banana 生成精装封面及章节场景图/概念信息图，存至 `drafts/figs/`，规范见 `references/typesetting.md`）；（C）纯文字极简铜金封面，确认后再开始构建。
+0. 封面与配图确认：向用户确认封面与章节配图方案——（A）用户已有图片；（B）双引擎出版级自动配图（`3:4` 精装成品封面与纯艺术意象走内置 `image-generator` / Nano Banana 3；章节逻辑图、对比架构、流程与坐标信息图一律走**矢量 SVG 源码 + 工作台 `render_svg_figure` Retina 2x 渲染 + `compose_figures_overview` 总览验收**，全书统一 `1600×1200` `#FFFFFF` 纯白融纸，存至 `drafts/figs/`，规范见 `references/typesetting.md`）；（C）纯文字极简铜金封面，确认后再开始构建。
 1. 按 `references/typesetting.md` 生成终稿 DOCX：封面、说明页、目录、正文；交付前清除编辑标记（`【S001】`/`【S-new-N】`，用 `bin/make_docx.py --strip-cites` 或 typesetting.md 中的清除步骤）。
 2. 排版样张确认：先用"前言 + 1 章代表章节"生成排版样张 PDF，用户确认样式后再全书构建（见 `references/typesetting.md` 中的排版样张一节）；样式分歧在样张阶段解决，不在全书建成后返工。
 3. 用已安装的「畅销书 PDF 排版技能」`local-book-pdf-style`（位于 `~/.gemini/config/plugins/book-pdf-style/skills/local-book-pdf-style/`）生成铜金版式排版 PDF（默认 A4 开本，方法见 `references/typesetting.md` 中的 PDF 一节：先跑 `bin/make_pdf_md.py --strip-cites` 生成排版源 Markdown，再执行 `build.py 稿件.md -o 输出.pdf` 与 `bin/check.py 输出.pdf`），验收不通过不交付。
