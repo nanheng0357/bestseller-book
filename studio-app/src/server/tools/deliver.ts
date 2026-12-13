@@ -9,6 +9,7 @@ import { exportMergedMarkdown, exportSampleBundle } from '../p4tools.js';
 import { inspectEpubDeliverable, inspectPdfDeliverable } from '../p5tools.js';
 import { generatePromoKit } from '../p6tools.js';
 import { runDeliveryPreflight, verifyDocxDeliverable } from '../p7tools.js';
+import { scanDerivativeAssets, verifyEbookDeliverable } from '../p8tools.js';
 import { buildDeliverable } from '../runner.js';
 import { buildProjectOverview, getProjectRegistries } from '../scanner.js';
 import { checkRuntimeEnvironment, exists, isDir } from '../utils.js';
@@ -441,6 +442,49 @@ export function registerDeliverTools(server: McpServer) {
       return {
         content: [{ type: 'text', text: `已生成宣发物料套件：${res.fileName}` }],
         structuredContent: { promoKit: res },
+      };
+    },
+  );
+
+  server.registerTool(
+    'scan_derivative_assets',
+    {
+      title: '扫描口播逐字稿与宣发衍生资产',
+      description: '仅供 UI 调用：统计 exports/oral-scripts/*.md 预估配音时长、exports/promo/*.png 卡片与 promo-kit.md',
+      inputSchema: { project_dir: z.string() },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async ({ project_dir }) => {
+      const assets = await scanDerivativeAssets(project_dir);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `衍生资产扫描完成：口播逐字稿 ${assets.oralScripts.length} 篇，金句卡片 ${assets.promoCards.length} 张`,
+          },
+        ],
+        structuredContent: { assets },
+      };
+    },
+  );
+
+  server.registerTool(
+    'verify_ebook_deliverable',
+    {
+      title: '检视与验收 EPUB / 精装 HTML 电子书',
+      description: '仅供 UI 调用：校验 EPUB3/HTML 章节数对齐、离线完整性与零内部引用标签泄露',
+      inputSchema: {
+        project_dir: z.string(),
+        file_path: z.string(),
+        expect_stripped: z.boolean().optional(),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async ({ project_dir, file_path, expect_stripped }) => {
+      const ebookInfo = await verifyEbookDeliverable(project_dir, file_path, expect_stripped ?? true);
+      return {
+        content: [{ type: 'text', text: `电子书验收${ebookInfo.ok ? '通过' : '未通过'}：${ebookInfo.fileName}` }],
+        structuredContent: { ebookInfo },
       };
     },
   );

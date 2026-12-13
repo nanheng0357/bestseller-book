@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { auditProjectHealth, readClaimsAndReports, saveClaimsFile, saveReviewChecklist } from '../p4tools.js';
+import { analyzeStyleDiagnostics } from '../p8tools.js';
 import { runCheckScript } from '../runner.js';
 import { buildProjectOverview } from '../scanner.js';
 import { isDir } from '../utils.js';
@@ -142,6 +143,28 @@ export function registerCheckTools(server: McpServer) {
           },
         ],
         structuredContent: { audit },
+      };
+    },
+  );
+
+  server.registerTool(
+    'analyze_style_diagnostics',
+    {
+      title: '全书跨章重复段落查重与口头禅透视',
+      description: '仅供 UI 调用：检测 drafts/ 跨章与同章高相似段落对，并挖掘高频口头禅套话',
+      inputSchema: { project_dir: z.string() },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async ({ project_dir }) => {
+      const diagnostics = await analyzeStyleDiagnostics(project_dir);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `文风诊断完成：扫描 ${diagnostics.totalParagraphs} 个段落，检出高相似重复对 ${diagnostics.duplicatePairs.length} 组，高频套话 ${diagnostics.topPhrases.length} 个`,
+          },
+        ],
+        structuredContent: { diagnostics },
       };
     },
   );

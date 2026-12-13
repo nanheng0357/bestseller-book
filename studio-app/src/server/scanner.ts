@@ -632,8 +632,8 @@ export async function collectDeliverables(resolved: string): Promise<Deliverable
 
   return [
     await pick('docx', '终稿 DOCX', (n) => /\.docx$/i.test(n) && !n.startsWith('~$')),
-    await pick('epub', 'EPUB 电子书', (n) => /\.epub$/i.test(n)),
-    await pick('html', '精装 HTML 电子书', (n) => /手机精装版.*\.html$/i.test(n) || /\.html$/i.test(n)),
+    await pick('epub', 'EPUB 电子书', (n) => /\.epub$/i.test(n) && !/试读样章/i.test(n)),
+    await pick('html', '精装 HTML 电子书', (n) => (/手机精装版.*\.html$/i.test(n) || /\.html$/i.test(n)) && !/试读样章/i.test(n)),
     await pick('pdf_sample', '排版样张 PDF', (n) => /样张.*\.pdf$/i.test(n)),
     await pick('pdf', '铜金排版 PDF', (n) => /\.pdf$/i.test(n) && !/样张/i.test(n)),
     await pick('pdf_md', 'PDF 排版源 MD', (n) => n === 'book_source.md' || /稿件\.md$/i.test(n)),
@@ -660,6 +660,42 @@ export async function getProjectRegistries(projectDir: string) {
   const required = await parseRequiredFile(requiredPath);
   const aiFlavor = await parseBannedFile(aiFlavorPath);
   const jargon = await parseBannedFile(jargonPath);
+
+  // 为 sources.txt 计算每条信源在 drafts/ 中的引用反向索引
+  const draftsDir = path.join(resolved, 'drafts');
+  if (sources.length > 0 && (await isDir(draftsDir))) {
+    const chFiles = (await fs.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
+    const backlinkMap = new Map<string, Map<string, { file: string; path: string; lineNo: number; count: number }>>();
+    for (const cf of chFiles) {
+      const fp = path.join(draftsDir, cf);
+      const txt = await fs.readFile(fp, 'utf8').catch(() => '');
+      const lines = txt.split(/\r?\n/);
+      for (let idx = 0; idx < lines.length; idx++) {
+        const re = /【[Ss](\d+)】/g;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(lines[idx])) !== null) {
+          const sid = `S${String(Number(m[1])).padStart(3, '0')}`;
+          let perFile = backlinkMap.get(sid);
+          if (!perFile) {
+            perFile = new Map();
+            backlinkMap.set(sid, perFile);
+          }
+          const existing = perFile.get(cf);
+          if (existing) {
+            existing.count += 1;
+          } else {
+            perFile.set(cf, { file: cf, path: fp, lineNo: idx + 1, count: 1 });
+          }
+        }
+      }
+    }
+    for (const s of sources) {
+      const norm = s.id.trim().match(/(\d+)/);
+      const key = norm ? `S${String(Number(norm[1])).padStart(3, '0')}` : s.id.trim();
+      const mapForId = backlinkMap.get(key);
+      s.citedIn = mapForId ? Array.from(mapForId.values()) : [];
+    }
+  }
 
   const statusPath = path.join(resolved, 'STATUS.md');
   const statusParsed = (await exists(statusPath))

@@ -6,6 +6,7 @@ import {
   openReviewChecklistModal,
   REVIEW_CHECKLIST_ITEMS,
 } from '../p4modals.js';
+import { openStyleDiagnosticsModal } from '../p8modals.js';
 import { actions, app, el, escapeHtml, sendPromptToChat, showBanner, state } from '../state.js';
 import type { ProjectOverview, ProjectRegistries, ToneReportData } from '../types.js';
 
@@ -48,6 +49,7 @@ export function renderCheckTab() {
           </button>
           <button id="btnReviewChecklist" class="btn" type="button">十二项审稿清单 (${rcDone}/12)</button>
           <button id="btnProjectAudit" class="btn" type="button">引文与结构体检</button>
+          <button id="btnStyleDiagnostics" class="btn" type="button">跨章查重与口头禅</button>
           <button id="btnClaimsReports" class="btn" type="button">论点与报告</button>
           ${
             r?.toneReport
@@ -192,6 +194,7 @@ export function renderCheckTab() {
   document.getElementById('btnSaveToneAfter')?.addEventListener('click', () => saveSnap('after'));
   document.getElementById('btnReviewChecklist')?.addEventListener('click', () => openReviewChecklistModal(p));
   document.getElementById('btnProjectAudit')?.addEventListener('click', () => openHealthAuditModal(p));
+  document.getElementById('btnStyleDiagnostics')?.addEventListener('click', () => openStyleDiagnosticsModal(p));
   document.getElementById('btnClaimsReports')?.addEventListener('click', () => openClaimsAndReportsModal(p));
 
   root.querySelectorAll<HTMLButtonElement>('[data-edit-issue-idx]').forEach((btn) => {

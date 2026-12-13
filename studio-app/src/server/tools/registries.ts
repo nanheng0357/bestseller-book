@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { applyGlobalReplace, previewGlobalReplace, undoGlobalReplace } from '../p3tools.js';
 import { batchImportWordlist, cloneProjectConfig } from '../p6tools.js';
 import { testWordlistRules } from '../p7tools.js';
+import { modifyRegistryRecord } from '../p8tools.js';
 import { buildProjectOverview, getProjectRegistries } from '../scanner.js';
 import { exists, resolvePythonCommand } from '../utils.js';
 
@@ -35,16 +36,16 @@ export function registerRegistryTools(server: McpServer) {
   server.registerTool(
     'update_registry_entry',
     {
-      title: '更新或追加登记簿条目',
-      description: '仅供 UI 调用：安全更新或追加 sources.txt / roster.txt 中的单行记录并保留原有注释',
+      title: '更新、追加或清理登记簿条目',
+      description: '仅供 UI 调用：安全增删改 sources.txt / roster.txt 记录或清理未引用来源并保留原有注释',
       inputSchema: {
         project_dir: z.string(),
         kind: z.enum(['sources', 'roster']),
-        action: z.enum(['update', 'add']),
+        action: z.enum(['update', 'add', 'delete', 'clean_unused']),
         line_no: z.number().optional(),
-        col1: z.string(),
-        col2: z.string(),
-        col3: z.string(),
+        col1: z.string().optional(),
+        col2: z.string().optional(),
+        col3: z.string().optional(),
         col4: z.string().optional(),
       },
       _meta: { ui: { visibility: ['app'] } },
@@ -52,6 +53,22 @@ export function registerRegistryTools(server: McpServer) {
     async ({ project_dir, kind, action, line_no, col1, col2, col3, col4 }) => {
       const resolved = path.resolve(project_dir);
       const fileName = kind === 'sources' ? 'sources.txt' : 'roster.txt';
+
+      if (action === 'delete' || action === 'clean_unused') {
+        const modRes = await modifyRegistryRecord({
+          projectDir: resolved,
+          kind,
+          action,
+          lineNo: line_no,
+        });
+        const registries = await getProjectRegistries(resolved);
+        const overview = await buildProjectOverview(resolved);
+        return {
+          content: [{ type: 'text', text: `已从 ${fileName} 移除 ${modRes.removedCount} 条记录` }],
+          structuredContent: { registries, activeProject: overview, removed: modRes },
+        };
+      }
+
       const target = path.join(resolved, fileName);
 
       let raw = '';
@@ -65,13 +82,13 @@ export function registerRegistryTools(server: McpServer) {
       }
 
       const lines = raw.split(/\r?\n/);
-      const clean = (s: string) => s.replace(/\|/g, '｜').replace(/\r?\n/g, ' ').trim();
+      const clean = (s?: string) => (s || '').replace(/\|/g, '｜').replace(/\r?\n/g, ' ').trim();
 
       if (action === 'update') {
         if (!line_no || line_no < 1 || line_no > lines.length) {
           throw new Error(`无效行号: ${line_no}`);
         }
-        lines[line_no - 1] = [clean(col1), clean(col2), clean(col3), clean(col4 || '')].join(' | ');
+        lines[line_no - 1] = [clean(col1), clean(col2), clean(col3), clean(col4)].join(' | ');
       } else {
         let idOrName = clean(col1);
         if (kind === 'sources' && !idOrName) {
@@ -82,7 +99,7 @@ export function registerRegistryTools(server: McpServer) {
           }
           idOrName = `S${String(maxNum + 1).padStart(3, '0')}`;
         }
-        const newLine = [idOrName, clean(col2), clean(col3), clean(col4 || (kind === 'sources' ? '待核实' : ''))].join(' | ');
+        const newLine = [idOrName, clean(col2), clean(col3), clean(col4) || (kind === 'sources' ? '待核实' : '')].join(' | ');
         while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
         lines.push(newLine, '');
       }

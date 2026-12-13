@@ -1,6 +1,8 @@
+import { openInlineEditor } from '../modals.js';
 import { openGlobalReplaceModal } from '../p3modals.js';
 import { openBatchImportWordlistModal, openCloneConfigModal } from '../p6modals.js';
 import { openWordlistSandboxModal } from '../p7modals.js';
+import { openEditRegistryRowModal } from '../p8modals.js';
 import { actions, app, el, escapeHtml, openFileInAuxPane, sendPromptToChat, showBanner, state } from '../state.js';
 import type { ProjectRegistries } from '../types.js';
 
@@ -93,7 +95,7 @@ export function renderRegistriesTab() {
         <div class="table-wrap">
           <table class="reg-table">
             <thead>
-              <tr><th>编号</th><th>事实陈述</th><th>来源</th><th>状态</th></tr>
+              <tr><th>编号</th><th>事实陈述与引用位置</th><th>来源</th><th>状态</th><th style="width:70px;">操作</th></tr>
             </thead>
             <tbody>
               ${filtered
@@ -101,7 +103,21 @@ export function renderRegistriesTab() {
                   (s) => `
                   <tr>
                     <td><code>${escapeHtml(s.id)}</code></td>
-                    <td>${escapeHtml(s.claim)}</td>
+                    <td>
+                      <div>${escapeHtml(s.claim)}</div>
+                      <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:4px;">
+                        ${
+                          (s.citedIn?.length || 0) > 0
+                            ? s.citedIn!
+                                .map(
+                                  (bk) =>
+                                    `<button class="btn" data-jump-cite-path="${escapeHtml(bk.path)}" data-jump-cite-line="${bk.lineNo}" data-jump-cite-file="${escapeHtml(bk.file)}" type="button" style="min-height:20px; padding:1px 6px; font-size:10.5px;">${escapeHtml(bk.file.replace(/\.(md|txt)$/i, ''))}×${bk.count}</button>`,
+                                )
+                                .join('')
+                            : `<span class="badge" style="font-size:10.5px; opacity:0.75;">正文中未引用</span>`
+                        }
+                      </div>
+                    </td>
                     <td>${escapeHtml(s.source)}</td>
                     <td>
                       <select class="select" data-source-status-idx="${s.lineNo}" style="padding:3px 6px; min-height:26px; font-size:11px;">
@@ -110,6 +126,7 @@ export function renderRegistriesTab() {
                           .join('')}
                       </select>
                     </td>
+                    <td><button class="btn" data-edit-reg-row="sources" data-line-no="${s.lineNo}" type="button" style="min-height:24px; padding:2px 8px; font-size:11px;">编辑</button></td>
                   </tr>
                 `,
                 )
@@ -132,7 +149,7 @@ export function renderRegistriesTab() {
         <div class="table-wrap">
           <table class="reg-table">
             <thead>
-              <tr><th>人物 / 案例名</th><th>首次出现</th><th>脱敏状态</th><th>备注</th></tr>
+              <tr><th>人物 / 案例名</th><th>首次出现</th><th>脱敏状态</th><th>备注</th><th style="width:70px;">操作</th></tr>
             </thead>
             <tbody>
               ${filtered
@@ -150,6 +167,7 @@ export function renderRegistriesTab() {
                       ${r.status.includes('虚构') ? '<span class="badge badge-err">虚构禁止</span>' : ''}
                     </td>
                     <td>${escapeHtml(r.note)}</td>
+                    <td><button class="btn" data-edit-reg-row="roster" data-line-no="${r.lineNo}" type="button" style="min-height:24px; padding:2px 8px; font-size:11px;">编辑</button></td>
                   </tr>
                 `,
                 )
@@ -395,6 +413,11 @@ export function renderRegistriesTab() {
           <button id="btnOpenRegFile" class="btn" type="button">打开原文件</button>
           <button id="btnRefreshReg" class="btn" type="button">刷新</button>
           ${
+            isSources && reg.sources.some((s) => (s.citedIn?.length || 0) === 0)
+              ? `<button id="btnCleanUnusedSources" class="btn btn-danger-soft" type="button">清理未引用来源</button>`
+              : ''
+          }
+          ${
             isSources && state.canMessage && pendingSources.length > 0
               ? `<button id="btnVerifyPending" class="btn btn-primary" type="button">让 AI 核实待确认条目 (${pendingSources.length})</button>`
               : ''
@@ -612,6 +635,41 @@ export function renderRegistriesTab() {
   });
   document.getElementById('btnWordlistSandbox')?.addEventListener('click', () => {
     openWordlistSandboxModal(reg.projectDir);
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-jump-cite-path]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pth = btn.dataset.jumpCitePath;
+      const lineNo = Number(btn.dataset.jumpCiteLine) || 1;
+      const file = btn.dataset.jumpCiteFile || '';
+      if (pth) openInlineEditor(pth, file, { lineNo, note: '来源反向索引定位' });
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-edit-reg-row]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.editRegRow as 'sources' | 'roster';
+      const ln = Number(btn.dataset.lineNo);
+      const entry = k === 'sources' ? reg.sources.find((x) => x.lineNo === ln) : reg.roster.find((x) => x.lineNo === ln);
+      if (entry) openEditRegistryRowModal(reg.projectDir, k, entry);
+    });
+  });
+
+  document.getElementById('btnCleanUnusedSources')?.addEventListener('click', async () => {
+    const unusedCount = reg.sources.filter((s) => (s.citedIn?.length || 0) === 0).length;
+    if (!window.confirm(`确认从 sources.txt 清理 ${unusedCount} 条在 drafts/ 正文中未被引用的来源吗？`)) return;
+    try {
+      const res = await app.callServerTool({
+        name: 'update_registry_entry',
+        arguments: { project_dir: reg.projectDir, kind: 'sources', action: 'clean_unused' },
+      });
+      const sc = res.structuredContent as { registries?: ProjectRegistries; removed?: { removedCount: number } } | undefined;
+      if (sc?.registries) state.registries = sc.registries;
+      showBanner(`已安全清理 ${sc?.removed?.removedCount ?? 0} 条未引用来源`);
+      actions.renderAll();
+    } catch (err) {
+      showBanner(`清理失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   });
   document.getElementById('btnCloneRegConfig')?.addEventListener('click', () => {
     openCloneConfigModal(p);

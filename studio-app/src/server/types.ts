@@ -28,12 +28,20 @@ export interface CheckIssue {
   lineNo?: number;
 }
 
+export interface SourceCiteBacklink {
+  file: string;
+  path: string;
+  lineNo: number;
+  count: number;
+}
+
 export interface SourceEntry {
   id: string;
   claim: string;
   source: string;
   status: string;
   lineNo: number;
+  citedIn?: SourceCiteBacklink[];
 }
 
 export interface RosterEntry {
@@ -288,6 +296,61 @@ export interface DraftSnapshotSummary {
   fileCount: number;
   totalChars: number;
   files: string[];
+}
+
+export interface DuplicateParagraphPair {
+  fileA: string;
+  pathA: string;
+  lineA: number;
+  snippetA: string;
+  fileB: string;
+  pathB: string;
+  lineB: number;
+  snippetB: string;
+  similarity: number;
+  sameFile: boolean;
+}
+
+export interface FrequentPhraseItem {
+  phrase: string;
+  count: number;
+  chaptersCount: number;
+  samples: string[];
+  inWordlist: boolean;
+}
+
+export interface StyleDiagnosticsResult {
+  totalParagraphs: number;
+  duplicatePairs: DuplicateParagraphPair[];
+  topPhrases: FrequentPhraseItem[];
+  checkedAt: string;
+}
+
+export interface OralScriptAsset {
+  file: string;
+  path: string;
+  stem: string;
+  title: string;
+  chars: number;
+  estimatedMinutes: number;
+  matchedChapter?: string;
+  mtime: string;
+}
+
+export interface PromoCardAsset {
+  file: string;
+  path: string;
+  sizeBytes: number;
+  thumbUrl: string | null;
+}
+
+export interface DerivativeAssetsResult {
+  oralScripts: OralScriptAsset[];
+  promoCards: PromoCardAsset[];
+  hasPromoKit: boolean;
+  promoKitPath: string;
+  totalChapters: number;
+  coveredOralCount: number;
 }
 
 

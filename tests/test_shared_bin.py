@@ -118,7 +118,19 @@ class SharedBinTests(unittest.TestCase):
                 self.assertEqual(v_data['citeLeaks'], [])
                 self.assertEqual(v_data['heading1Count'], 3)
 
-            # Verify verify_docx detects leaked citations when built without --strip-cites
+                # Verify EPUB3 & HTML deliverables via verify_ebooks.py
+                for eb_name in ('book.epub', 'book.html'):
+                    eb_res = subprocess.run(
+                        [sys.executable, str(bin_dir / 'verify_ebooks.py'), str(out_dir / eb_name), '--drafts', str(drafts), '--expect-stripped', '--json'],
+                        capture_output=True, text=True, encoding='utf-8',
+                    )
+                    self.assertEqual(eb_res.returncode, 0, f'{label} verify_ebooks failed ({eb_name}):\n{eb_res.stdout}\n{eb_res.stderr}')
+                    eb_data = json.loads(eb_res.stdout)
+                    self.assertTrue(eb_data['ok'])
+                    self.assertEqual(eb_data['citeLeaks'], [])
+                    self.assertEqual(eb_data['chapterCount'], 3)
+
+            # Verify verify_docx and verify_ebooks detect leaked citations when built without --strip-cites
             raw_docx = root / 'unstripped.docx'
             subprocess.run(
                 [sys.executable, str(V2_BIN / 'make_docx.py'), '--dir', str(drafts), '--title', '未清引用', '--author', '测试', '--output', str(raw_docx)],
@@ -130,6 +142,18 @@ class SharedBinTests(unittest.TestCase):
             )
             self.assertNotEqual(leak_res.returncode, 0)
             self.assertGreater(len(json.loads(leak_res.stdout)['citeLeaks']), 0)
+
+            raw_html = root / 'unstripped.html'
+            subprocess.run(
+                [sys.executable, str(V2_BIN / 'make_html.py'), '--dir', str(drafts), '--title', '未清HTML', '--author', '测试', '--output', str(raw_html)],
+                check=True, capture_output=True, text=True, encoding='utf-8',
+            )
+            html_leak = subprocess.run(
+                [sys.executable, str(SHARED_BIN / 'verify_ebooks.py'), str(raw_html), '--expect-stripped', '--json'],
+                capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertNotEqual(html_leak.returncode, 0)
+            self.assertGreater(len(json.loads(html_leak.stdout)['citeLeaks']), 0)
 
 
 if __name__ == '__main__':

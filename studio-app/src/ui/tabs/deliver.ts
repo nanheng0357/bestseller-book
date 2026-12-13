@@ -8,6 +8,7 @@ import {
   openDocxInspectorModal,
   startOneClickReleaseMacro,
 } from '../p7modals.js';
+import { openDerivativeAssetsModal, openEbookVerifyModal } from '../p8modals.js';
 import {
   actions,
   app,
@@ -100,6 +101,7 @@ export function renderDeliverTab() {
         <div class="controls">
           <button id="btnEditBlurb" class="btn" type="button">配套简介 (blurb.md)</button>
           <button id="btnOpenPromoStudio" class="btn" type="button">宣发物料与金句卡</button>
+          <button id="btnDerivativeAssets" class="btn" type="button">衍生资产库 (口播/卡片)</button>
           <button id="btnGenDeliveryNote" class="btn" type="button" ${busy || state.generatingNote ? 'disabled' : ''}>
             ${state.generatingNote ? '生成说明中...' : p.artifacts.hasDeliveryNote ? '更新《交付说明.md》' : '生成《交付说明.md》'}
           </button>
@@ -283,7 +285,8 @@ export function renderDeliverTab() {
               }
               ${
                 d.kind === 'html' && d.exists && d.path
-                  ? `<button class="btn btn-primary" data-preview-html="${escapeHtml(d.path)}" data-preview-label="${escapeHtml(d.fileName || d.label)}" type="button">试读预览</button>`
+                  ? `<button class="btn btn-primary" data-preview-html="${escapeHtml(d.path)}" data-preview-label="${escapeHtml(d.fileName || d.label)}" type="button">试读预览</button>
+                     <button class="btn" data-verify-ebook="${escapeHtml(d.path)}" data-verify-elabel="${escapeHtml(d.fileName || d.label)}" type="button">质检</button>`
                   : ''
               }
               ${
@@ -293,7 +296,8 @@ export function renderDeliverTab() {
               }
               ${
                 d.kind === 'epub' && d.exists && d.path
-                  ? `<button class="btn btn-primary" data-inspect-epub="${escapeHtml(d.path)}" data-inspect-label="${escapeHtml(d.fileName || d.label)}" type="button">结构体检</button>`
+                  ? `<button class="btn btn-primary" data-inspect-epub="${escapeHtml(d.path)}" data-inspect-label="${escapeHtml(d.fileName || d.label)}" type="button">结构体检</button>
+                     <button class="btn" data-verify-ebook="${escapeHtml(d.path)}" data-verify-elabel="${escapeHtml(d.fileName || d.label)}" type="button">质检</button>`
                   : ''
               }
               ${
@@ -537,6 +541,9 @@ export function renderDeliverTab() {
   document.getElementById('btnOpenPromoStudio')?.addEventListener('click', () => {
     openPromoStudioModal(p);
   });
+  document.getElementById('btnDerivativeAssets')?.addEventListener('click', () => {
+    openDerivativeAssetsModal(p);
+  });
 
   document.getElementById('btnExportMergedMd')?.addEventListener('click', async () => {
     const btn = document.getElementById('btnExportMergedMd') as HTMLButtonElement | null;
@@ -714,6 +721,14 @@ export function renderDeliverTab() {
       const pth = btn.dataset.inspectEpub;
       const lbl = btn.dataset.inspectLabel || 'EPUB 电子书';
       if (pth) openEpubInspectorModal(reg.projectDir, pth, lbl);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-verify-ebook]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pth = btn.dataset.verifyEbook;
+      const lbl = btn.dataset.verifyElabel || '电子书';
+      if (pth) openEbookVerifyModal(reg.projectDir, pth, lbl);
     });
   });
 

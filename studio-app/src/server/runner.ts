@@ -133,7 +133,12 @@ export async function buildDeliverable(params: {
       if (flyleafCaption) args.push('--flyleaf-caption', flyleafCaption);
     }
     if (stripFlag) args.push('--strip-cites');
-    await runStep('生成 EPUB 电子书', path.join(skillBinDir, 'make_epub.py'), args, outEpub);
+    const epubBuilt = await runStep('生成 EPUB 电子书', path.join(skillBinDir, 'make_epub.py'), args, outEpub);
+    if (epubBuilt) {
+      const verifyArgs = [outEpub, '--drafts', 'drafts/'];
+      if (stripFlag) verifyArgs.push('--expect-stripped');
+      await runStep('验收 EPUB 电子书', path.join(skillBinDir, 'verify_ebooks.py'), verifyArgs, outEpub);
+    }
   }
 
   if (want('html')) {
@@ -156,7 +161,12 @@ export async function buildDeliverable(params: {
       args.push('--brand-guide', flyleafCaption);
     }
     if (stripFlag) args.push('--strip-cites');
-    await runStep('生成精装 HTML 电子书', path.join(skillBinDir, 'make_html.py'), args, outHtml);
+    const htmlBuilt = await runStep('生成精装 HTML 电子书', path.join(skillBinDir, 'make_html.py'), args, outHtml);
+    if (htmlBuilt) {
+      const verifyArgs = [outHtml, '--drafts', 'drafts/'];
+      if (stripFlag) verifyArgs.push('--expect-stripped');
+      await runStep('验收精装 HTML 电子书', path.join(skillBinDir, 'verify_ebooks.py'), verifyArgs, outHtml);
+    }
   }
 
   const needPdfSample = params.target === 'pdf_sample';

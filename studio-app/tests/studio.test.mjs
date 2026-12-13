@@ -538,6 +538,74 @@ test('MCP Studio end-to-end regression suite', async () => {
     const sec2Idx = updatedCh1.indexOf('## 第二节 行动清单');
     assert.ok(secIdx >= 0 && figIdx > secIdx && figIdx < sec2Idx);
 
+    // 5n. P8 Modules Z1–Z4: verify_ebooks integration, style diagnostics, sources backlinks & cleanup, derivative assets
+    const dupPara = '换句话说，认知过载往往来源于频繁毫无保护的任务切换，这种注意力残留会持续削弱后续工作一小时内的深度推理质量。';
+    const ch2Path = path.join(projDir, 'drafts', '02-第一章-聚焦重构.md');
+    await fs.writeFile(
+      ch1Path,
+      `# 第1章 闭环方法\n\n${dupPara}\n\n这里保留一条已核实引文【S001】。\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      ch2Path,
+      `# 第2章 聚焦重构\n\n${dupPara}\n\n换句话说，我们需要在每天早上先隔离出完整的时间块。\n`,
+      'utf8',
+    );
+
+    const diagRes = await callTool('analyze_style_diagnostics', { project_dir: projDir });
+    assert.ok(diagRes.structuredContent.diagnostics.duplicatePairs.length >= 1);
+    assert.ok(diagRes.structuredContent.diagnostics.topPhrases.some((ph) => ph.phrase === '换句话说' && ph.count >= 2));
+
+    await callTool('update_registry_entry', {
+      project_dir: projDir,
+      kind: 'sources',
+      action: 'add',
+      col1: 'S888',
+      col2: '正文中从未引用的冗余来源条目',
+      col3: '测试来源',
+      col4: '已核实',
+    });
+    const regBeforeClean = await callTool('get_registries', { project_dir: projDir });
+    const s001 = regBeforeClean.structuredContent.registries.sources.find((s) => s.id === 'S001');
+    assert.ok(s001 && Array.isArray(s001.citedIn) && s001.citedIn.length >= 1);
+    const cleanSrcRes = await callTool('update_registry_entry', {
+      project_dir: projDir,
+      kind: 'sources',
+      action: 'clean_unused',
+    });
+    assert.ok(cleanSrcRes.structuredContent.removed.removedIds.includes('S888'));
+    assert.ok(!cleanSrcRes.structuredContent.removed.removedIds.includes('S001'));
+
+    const ebBuild = await callTool('build_deliverable', {
+      project_dir: projDir,
+      version: 'v2',
+      target: 'epub',
+      title: '回归之书',
+      author: '测试作者',
+      strip_cites: true,
+    });
+    assert.equal(ebBuild.structuredContent.buildResult.allOk, true);
+    assert.ok(ebBuild.structuredContent.buildResult.steps.some((s) => s.step === '验收 EPUB 电子书' && s.ok));
+    const epubAfter = ebBuild.structuredContent.buildResult.deliverables.find((d) => d.kind === 'epub');
+    const ebVerify = await callTool('verify_ebook_deliverable', {
+      project_dir: projDir,
+      file_path: epubAfter.path,
+      expect_stripped: true,
+    });
+    assert.equal(ebVerify.structuredContent.ebookInfo.ok, true);
+
+    await fs.mkdir(path.join(projDir, 'exports', 'oral-scripts'), { recursive: true });
+    await fs.writeFile(
+      path.join(projDir, 'exports', 'oral-scripts', '01-第2章-闭环方法-oral.md'),
+      '# 第1章 领读口播稿\n\n大家好，今天我们聊聊为什么忙碌却没有真实产出。' + '测试文稿内容。'.repeat(25),
+      'utf8',
+    );
+    const derivRes = await callTool('scan_derivative_assets', { project_dir: projDir });
+    assert.equal(derivRes.structuredContent.assets.oralScripts.length, 1);
+    assert.equal(derivRes.structuredContent.assets.coveredOralCount, 1);
+    assert.ok(derivRes.structuredContent.assets.promoCards.length >= 1);
+    assert.equal(derivRes.structuredContent.assets.hasPromoKit, true);
+
     // 6. Reset state
     await callTool('reset_studio_state', {});
     const openFresh = await callTool('open_studio', {});
