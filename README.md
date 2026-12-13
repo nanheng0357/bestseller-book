@@ -29,13 +29,13 @@ bestseller-book/
 ├── studio-app/                      # MCP App 可视化工作台（TypeScript + esbuild）
 │   ├── src/server.ts & src/server/  # MCP 入口与按领域拆分的 tools/ 后端服务模块
 │   ├── src/ui.ts, ui.html, styles.css & src/ui/ # 软陶风格样式、编辑器/向导与交互模块
-│   └── tests/studio.test.mjs        # 端到端 MCP 回归测试
-└── tests/test_shared_bin.py         # Python 共享构建与校验脚本测试
+│   └── tests/                                   # studio.test.mjs (MCP E2E) + ui-e2e.test.mjs (Chromium CDP 真实 UI E2E)
+└── tests/test_shared_bin.py                     # Python 共享构建与校验脚本测试
 ```
 
 ## 运行环境依赖
 
-* **Node.js 18+**（运行工作台服务与 `npm run verify` 构建测试）
+* **Node.js 18+**（建议 **Node 22+**；运行工作台服务及内置浏览器 CDP 自动化测试需 Node 22+/24 原生 `WebSocket`）
 * **Python 3.10+**（适配 `python` 命令与 UTF-8 读写）
 * Python 依赖库：`python-docx`、`pillow`、`reportlab`、`pypdf`（工作台「运行环境自检」可一键检测）
 * 系统 `zip`（Info-ZIP，`make_epub.py` 打包 EPUB3 需要）
@@ -47,7 +47,7 @@ bestseller-book/
 # 1. 运行 Python 共享构建脚本测试
 python -m unittest discover -s tests -v
 
-# 2. 运行工作台 TypeScript 类型检查、构建打包及端到端回归测试
+# 2. 运行工作台 TypeScript 类型检查、构建打包、MCP 后端 E2E 与真实浏览器 UI E2E 回归测试
 cd studio-app
 npm run verify
 ```
