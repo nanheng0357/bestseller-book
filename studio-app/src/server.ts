@@ -36,6 +36,18 @@ import {
   saveBlurbPackage,
   undoGlobalReplace,
 } from './server/p3tools.js';
+import {
+  auditProjectHealth,
+  createChapterScaffold,
+  exportMergedMarkdown,
+  exportSampleBundle,
+  readClaimsAndReports,
+  renameChapterFile,
+  saveClaimsFile,
+  saveReviewChecklist,
+  searchProjectText,
+  updateProjectStatus,
+} from './server/p4tools.js';
 import { buildProjectOverview, getProjectRegistries, scanProjects } from './server/scanner.js';
 import {
   assertInsideProject,
@@ -1508,6 +1520,264 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: `已导出归档压缩包：${archive.fileName}（共 ${archive.fileCount} 个文件）` }],
       structuredContent: { archive },
+    };
+  },
+);
+
+server.registerTool(
+  'export_merged_markdown',
+  {
+    title: '导出全书合并纯文稿 (.md)',
+    description: '仅供 UI 调用：按标准章节顺序合并 drafts/ 为单一纯净 Markdown 稿件，方便投稿与字数复核',
+    inputSchema: {
+      project_dir: z.string(),
+      file_prefix: z.string().optional(),
+      strip_cites: z.boolean().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, file_prefix, strip_cites }) => {
+    const res = await exportMergedMarkdown({
+      projectDir: project_dir,
+      filePrefix: file_prefix,
+      stripCites: strip_cites,
+    });
+    return {
+      content: [{ type: 'text', text: `已导出全文合稿：${res.fileName}（${res.chapterCount} 章，${res.charCount} 字）` }],
+      structuredContent: { merged: res },
+    };
+  },
+);
+
+server.registerTool(
+  'export_sample_bundle',
+  {
+    title: '导出前 N 章推广试读样本 (HTML + EPUB)',
+    description: '仅供 UI 调用：生成前 N 章的轻量试读样章 HTML 与 EPUB，保留当前主题配色',
+    inputSchema: {
+      project_dir: z.string(),
+      version: z.enum(['v1', 'v2']).default('v2'),
+      title: z.string().min(1),
+      subtitle: z.string().optional(),
+      author: z.string().optional(),
+      file_prefix: z.string().optional(),
+      visual_theme: z.enum(['copper', 'business', 'warm', 'magazine']).optional(),
+      sample_chapters: z.number().int().min(1).max(10).optional(),
+      strip_cites: z.boolean().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async (args) => {
+    const bundle = await exportSampleBundle({
+      projectDir: args.project_dir,
+      version: args.version,
+      title: args.title,
+      subtitle: args.subtitle,
+      author: args.author,
+      filePrefix: args.file_prefix,
+      visualTheme: args.visual_theme,
+      sampleChapters: args.sample_chapters,
+      stripCites: args.strip_cites,
+    });
+    return {
+      content: [{ type: 'text', text: `已生成前 ${bundle.sampleChapters} 章推广试读样本（HTML + EPUB）` }],
+      structuredContent: { sampleBundle: bundle },
+    };
+  },
+);
+
+server.registerTool(
+  'save_review_checklist',
+  {
+    title: '保存 Stage 5 十二项人工审稿清单',
+    description: '仅供 UI 调用：将十二项人工审稿复核状态写入 book-meta.json',
+    inputSchema: {
+      project_dir: z.string(),
+      checklist: z.record(z.string(), z.boolean()),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, checklist }) => {
+    await saveReviewChecklist(project_dir, checklist);
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: '已保存十二项人工审稿复核进度' }],
+      structuredContent: { activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'read_claims_and_reports',
+  {
+    title: '读取核心论点清单与审稿/试读报告',
+    description: '仅供 UI 调用：读取 claims.txt 以及 review-report.md / reader-report.md 状态',
+    inputSchema: { project_dir: z.string() },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir }) => {
+    const data = await readClaimsAndReports(project_dir);
+    return {
+      content: [{ type: 'text', text: `已读取 ${data.claims.length} 条核心论点` }],
+      structuredContent: data,
+    };
+  },
+);
+
+server.registerTool(
+  'save_claims',
+  {
+    title: '保存核心论点清单 (claims.txt)',
+    description: '仅供 UI 调用：将各章一句话核心论点写入 claims.txt',
+    inputSchema: {
+      project_dir: z.string(),
+      entries: z.array(z.object({ chapter: z.string(), claim: z.string() })),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, entries }) => {
+    const data = await saveClaimsFile(project_dir, entries);
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `已保存 ${data.claims.length} 条核心论点至 claims.txt` }],
+      structuredContent: { ...data, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'audit_project_health',
+  {
+    title: '引用来源双向交叉体检与正文结构审计',
+    description: '仅供 UI 调用：扫描 drafts/ 与 sources.txt 找出悬空引用、未引用来源、待核实分布及每章结构块密度',
+    inputSchema: { project_dir: z.string() },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir }) => {
+    const audit = await auditProjectHealth(project_dir);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `体检完成：悬空引用 ${audit.orphanCitations.length} 处，冗余来源 ${audit.unusedSources.length} 条，纯文字预警章节 ${audit.chapterStructures.filter((c) => c.plainStretchAlert).length} 篇`,
+        },
+      ],
+      structuredContent: { audit },
+    };
+  },
+);
+
+server.registerTool(
+  'create_chapter_scaffold',
+  {
+    title: '创建章节及写作简报骨架',
+    description: '仅供 UI 调用：按规范命名在 drafts/ 与 briefs/ 创建缺失章节骨架文件',
+    inputSchema: {
+      project_dir: z.string(),
+      items: z.array(
+        z.object({
+          fileName: z.string().optional(),
+          title: z.string().min(1),
+          targetChars: z.number().optional(),
+          createBrief: z.boolean().optional(),
+        }),
+      ),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, items }) => {
+    const res = await createChapterScaffold({ projectDir: project_dir, items });
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `已生成 ${res.createdFiles.length} 个骨架文件` }],
+      structuredContent: { scaffold: res, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'rename_chapter_file',
+  {
+    title: '安全重命名章节文件名并同步分编映射',
+    description: '仅供 UI 调用：重命名 drafts/ 下章节（及同名简报）并自动更新 book-meta.json 的 parts',
+    inputSchema: {
+      project_dir: z.string(),
+      old_file_name: z.string().min(1),
+      new_file_name: z.string().min(1),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, old_file_name, new_file_name }) => {
+    const res = await renameChapterFile({
+      projectDir: project_dir,
+      oldFileName: old_file_name,
+      newFileName: new_file_name,
+    });
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `已将 ${res.oldFileName} 重命名为 ${res.newFileName}` }],
+      structuredContent: { renameResult: res, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'search_project_text',
+  {
+    title: '全书跨文件极速全文检索',
+    description: '仅供 UI 调用：在 drafts/、briefs/ 与根目录文档中检索关键词或正则',
+    inputSchema: {
+      project_dir: z.string(),
+      query: z.string().min(1),
+      is_regex: z.boolean().optional(),
+      case_sensitive: z.boolean().optional(),
+      scope: z.enum(['all', 'drafts', 'briefs', 'root']).optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async (args) => {
+    const res = await searchProjectText({
+      projectDir: args.project_dir,
+      query: args.query,
+      isRegex: args.is_regex,
+      caseSensitive: args.case_sensitive,
+      scope: args.scope,
+    });
+    return {
+      content: [{ type: 'text', text: `共找到 ${res.totalMatches} 条匹配` }],
+      structuredContent: res,
+    };
+  },
+);
+
+server.registerTool(
+  'update_project_status',
+  {
+    title: '可视更新 STATUS.md 阶段与进展',
+    description: '仅供 UI 调用：更新当前阶段、已完成章节、阻塞与下一步计划至 STATUS.md',
+    inputSchema: {
+      project_dir: z.string(),
+      stage: z.string().optional(),
+      completed_chapters: z.string().optional(),
+      next_steps: z.string().optional(),
+      blockers: z.string().optional(),
+      notes: z.string().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async (args) => {
+    const res = await updateProjectStatus({
+      projectDir: args.project_dir,
+      stage: args.stage,
+      completedChapters: args.completed_chapters,
+      nextSteps: args.next_steps,
+      blockers: args.blockers,
+      notes: args.notes,
+    });
+    const overview = await buildProjectOverview(path.resolve(args.project_dir));
+    return {
+      content: [{ type: 'text', text: `已更新 STATUS.md（${res.updatedAt}）` }],
+      structuredContent: { statusUpdate: res, activeProject: overview },
     };
   },
 );

@@ -540,7 +540,10 @@ export function openOutlineComparisonModal(p: ProjectOverview) {
           <span class="badge ${oc.missingCount > 0 ? 'badge-err' : 'badge-ok'}">缺写 ${oc.missingCount} 章</span>
           <span class="badge ${oc.warningCount > 0 ? 'badge-warn' : 'badge-ok'}">字数偏差 >30%: ${oc.warningCount} 章</span>
         </div>
-        ${oc.outlinePath ? `<button id="btnOcOpenOutline" class="btn" type="button">打开大纲原文件</button>` : ''}
+        <div class="controls">
+          ${oc.missingCount > 0 ? `<button id="btnOcScaffoldMissing" class="btn btn-primary" type="button">一键生成缺失骨架 (${oc.missingCount})</button>` : ''}
+          ${oc.outlinePath ? `<button id="btnOcOpenOutline" class="btn" type="button">打开大纲原文件</button>` : ''}
+        </div>
       </div>
       <div class="table-wrap" style="max-height:55vh; overflow:auto;">
         <table class="reg-table">
@@ -557,6 +560,31 @@ export function openOutlineComparisonModal(p: ProjectOverview) {
   el('btnOcClose').addEventListener('click', closeAndReset);
   document.getElementById('btnOcOpenOutline')?.addEventListener('click', () => {
     if (oc.outlinePath) openFileInAuxPane(oc.outlinePath);
+  });
+  document.getElementById('btnOcScaffoldMissing')?.addEventListener('click', async () => {
+    const missingItems = oc.items
+      .filter((it) => it.status === 'missing')
+      .map((it) => ({ title: it.chapterTitle, targetChars: it.targetChars || 5000, createBrief: true }));
+    if (missingItems.length === 0) return;
+    const btn = el<HTMLButtonElement>('btnOcScaffoldMissing');
+    btn.disabled = true;
+    btn.textContent = '生成中...';
+    try {
+      const res = await app.callServerTool({
+        name: 'create_chapter_scaffold',
+        arguments: { project_dir: p.projectDir, items: missingItems },
+      });
+      const sc = res.structuredContent as { scaffold?: { createdFiles: string[] }; activeProject?: ProjectOverview } | undefined;
+      if (sc?.activeProject && state.project?.projectDir === p.projectDir) {
+        state.project = sc.activeProject;
+        actions.renderAll();
+      }
+      closeAndReset();
+      showBanner(`已按大纲生成 ${(sc?.scaffold?.createdFiles || []).length} 个缺失章节与简报骨架文件。`);
+    } catch (err) {
+      btn.disabled = false;
+      showBanner(`生成缺失骨架失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   });
   document.querySelectorAll<HTMLButtonElement>('[data-oc-write]').forEach((btn) => {
     btn.addEventListener('click', () => {

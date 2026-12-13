@@ -96,6 +96,8 @@ export function renderDeliverTab() {
             ${state.generatingNote ? '生成说明中...' : p.artifacts.hasDeliveryNote ? '更新《交付说明.md》' : '生成《交付说明.md》'}
           </button>
           ${p.artifacts.hasDeliveryNote ? `<button id="btnEditDeliveryNote" class="btn" type="button">编辑交付说明</button>` : ''}
+          <button id="btnExportMergedMd" class="btn" type="button" ${busy ? 'disabled' : ''}>导出全文合稿 (.md)</button>
+          <button id="btnExportSampleBundle" class="btn" type="button" ${busy ? 'disabled' : ''}>导出试读样章 (前2章)</button>
           <button id="btnExportZip" class="btn" type="button" ${busy ? 'disabled' : ''}>导出全书归档 (.zip)</button>
           <button id="btnResetDeliver" class="btn" type="button" ${busy ? 'disabled' : ''}>重置为项目默认值</button>
           <button id="btnBuildAll" class="btn btn-primary" type="button" ${busy ? 'disabled' : ''}>
@@ -504,6 +506,76 @@ export function renderDeliverTab() {
 
   document.getElementById('btnEditBlurb')?.addEventListener('click', () => {
     openBlurbEditorModal(p);
+  });
+
+  document.getElementById('btnExportMergedMd')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btnExportMergedMd') as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '合稿导出中...';
+    }
+    try {
+      const res = await app.callServerTool({
+        name: 'export_merged_markdown',
+        arguments: {
+          project_dir: reg.projectDir,
+          file_prefix: state.deliverForm.filePrefix.trim() || undefined,
+          strip_cites: state.deliverForm.stripCites,
+        },
+      });
+      const sc = res.structuredContent as { merged?: { fileName?: string; chapterCount?: number; charCount?: number; sizeBytes?: number } } | undefined;
+      const m = sc?.merged;
+      showBanner(`全文合稿已导出：${m?.fileName || '全文合稿.md'}（${m?.chapterCount || 0} 章，${(m?.charCount || 0).toLocaleString('zh-CN')} 字，${formatBytes(m?.sizeBytes)}）`);
+    } catch (err) {
+      showBanner(`合稿导出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '导出全文合稿 (.md)';
+      }
+    }
+  });
+
+  document.getElementById('btnExportSampleBundle')?.addEventListener('click', async () => {
+    if (!state.deliverForm.title.trim()) {
+      showBanner('请先填写书名后再导出推广试读样章。');
+      return;
+    }
+    const btn = document.getElementById('btnExportSampleBundle') as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '样章生成中...';
+    }
+    try {
+      const th =
+        state.project?.bookMeta?.visualTheme ||
+        state.registries?.defaults.visualTheme ||
+        (state.deliverForm.htmlPreset === 'song' ? 'copper' : state.deliverForm.htmlPreset);
+      const res = await app.callServerTool({
+        name: 'export_sample_bundle',
+        arguments: {
+          project_dir: reg.projectDir,
+          version: state.version,
+          title: state.deliverForm.title.trim(),
+          subtitle: state.deliverForm.subtitle.trim() || undefined,
+          author: state.deliverForm.author.trim() || undefined,
+          file_prefix: state.deliverForm.filePrefix.trim() || undefined,
+          visual_theme: th,
+          sample_chapters: 2,
+          strip_cites: state.deliverForm.stripCites,
+        },
+      });
+      const sc = res.structuredContent as { sampleBundle?: { outputs?: Array<{ fileName: string; ok: boolean }> } } | undefined;
+      const names = (sc?.sampleBundle?.outputs || []).filter((o) => o.ok).map((o) => o.fileName).join(' + ');
+      showBanner(`推广试读样章（前 2 章）已导出：${names || '完成'}`);
+    } catch (err) {
+      showBanner(`试读样章导出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '导出试读样章 (前2章)';
+      }
+    }
   });
 
   document.getElementById('btnExportZip')?.addEventListener('click', async () => {

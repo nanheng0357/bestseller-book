@@ -1,5 +1,11 @@
 import { bindChartTooltips, buildCvSparklineSvg, buildToneHeatmapSvg, buildToneTotalsSvg } from '../charts.js';
 import { openInlineEditor } from '../modals.js';
+import {
+  openClaimsAndReportsModal,
+  openHealthAuditModal,
+  openReviewChecklistModal,
+  REVIEW_CHECKLIST_ITEMS,
+} from '../p4modals.js';
 import { actions, app, el, escapeHtml, sendPromptToChat, showBanner, state } from '../state.js';
 import type { ProjectOverview, ProjectRegistries, ToneReportData } from '../types.js';
 
@@ -30,6 +36,9 @@ export function renderCheckTab() {
     ? r.issues.filter((i) => state.issueFilter === 'all' || i.level === state.issueFilter)
     : [];
 
+  const rcSaved = p.bookMeta?.reviewChecklist || {};
+  const rcDone = REVIEW_CHECKLIST_ITEMS.filter((it) => Boolean(rcSaved[it.id])).length;
+
   root.innerHTML = `
     <div class="subcard" style="margin-bottom:14px;">
       <div class="subbar" style="margin-bottom:0;">
@@ -37,6 +46,9 @@ export function renderCheckTab() {
           <button id="btnRunCheck" class="btn btn-primary" type="button" ${state.checking ? 'disabled' : ''}>
             ${state.checking ? '正在运行 check.py...' : `运行 ${state.version.toUpperCase()} 脚本审稿 (check.py)`}
           </button>
+          <button id="btnReviewChecklist" class="btn" type="button">十二项审稿清单 (${rcDone}/12)</button>
+          <button id="btnProjectAudit" class="btn" type="button">引文与结构体检</button>
+          <button id="btnClaimsReports" class="btn" type="button">论点与报告</button>
           ${
             r?.toneReport
               ? `<button id="btnSaveToneBefore" class="btn" type="button" ${state.savingSnapshot ? 'disabled' : ''} title="将本次检测结果保存为去 AI 味润色前基线 (tone-before.json)">设为润色前基线</button>
@@ -178,6 +190,9 @@ export function renderCheckTab() {
   };
   document.getElementById('btnSaveToneBefore')?.addEventListener('click', () => saveSnap('before'));
   document.getElementById('btnSaveToneAfter')?.addEventListener('click', () => saveSnap('after'));
+  document.getElementById('btnReviewChecklist')?.addEventListener('click', () => openReviewChecklistModal(p));
+  document.getElementById('btnProjectAudit')?.addEventListener('click', () => openHealthAuditModal(p));
+  document.getElementById('btnClaimsReports')?.addEventListener('click', () => openClaimsAndReportsModal(p));
 
   root.querySelectorAll<HTMLButtonElement>('[data-edit-issue-idx]').forEach((btn) => {
     btn.addEventListener('click', () => {

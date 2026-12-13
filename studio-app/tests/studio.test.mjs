@@ -254,6 +254,91 @@ test('MCP Studio end-to-end regression suite', async () => {
     assert.ok(zipRes.structuredContent.archive.fileCount >= 8);
     assert.ok(zipRes.structuredContent.archive.sizeBytes > 1000);
 
+    // 5f. P4 Module F2: Merged Markdown & Sample Bundle
+    const mergedRes = await callTool('export_merged_markdown', {
+      project_dir: projDir,
+      file_prefix: '回归之书',
+      strip_cites: true,
+    });
+    assert.equal(mergedRes.structuredContent.merged.ok, true);
+    assert.equal(mergedRes.structuredContent.merged.chapterCount, 1);
+
+    const sampleRes = await callTool('export_sample_bundle', {
+      project_dir: projDir,
+      version: 'v2',
+      title: '回归之书',
+      subtitle: '模块化测试实践',
+      author: '测试作者',
+      file_prefix: '回归之书',
+      visual_theme: 'business',
+      sample_chapters: 1,
+    });
+    assert.equal(sampleRes.structuredContent.sampleBundle.allOk, true);
+
+    // 5g. P4 Module G: Review Checklist & Claims
+    const chkSaved = await callTool('save_review_checklist', {
+      project_dir: projDir,
+      checklist: { '0_script': true, '1_cold_read': true },
+    });
+    assert.equal(chkSaved.structuredContent.activeProject.bookMeta.reviewChecklist['0_script'], true);
+
+    await callTool('save_claims', {
+      project_dir: projDir,
+      entries: [{ chapter: '第1章', claim: '深度工作需要结构化保护时间窗口' }],
+    });
+    const claimsRead = await callTool('read_claims_and_reports', { project_dir: projDir });
+    assert.equal(claimsRead.structuredContent.claims.length, 1);
+
+    // 5h. P4 Module H: Project Audit (Orphan citations & Unused sources & Structure)
+    await fs.writeFile(
+      path.join(projDir, 'sources.txt'),
+      'S001 | 有效事实 | 文献A | 待核实\nS002 | 未引用条目 | 文献B | 已核实\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(projDir, 'drafts', '01-第一 章 测试.md'),
+      '# 第一章 聚焦\n\n正文中引用了【S001】以及未登记的【S999】。\n',
+      'utf8',
+    );
+    const auditRes = await callTool('audit_project_health', { project_dir: projDir });
+    const aud = auditRes.structuredContent.audit;
+    assert.equal(aud.orphanCitations.length, 1);
+    assert.equal(aud.orphanCitations[0].citeId, 'S999');
+    assert.equal(aud.unusedSources.length, 1);
+    assert.equal(aud.unusedSources[0].id, 'S002');
+    assert.equal(aud.pendingOccurrences.length, 1);
+
+    // 5i. P4 Module I: Scaffold & Rename syncing parts
+    const scafRes = await callTool('create_chapter_scaffold', {
+      project_dir: projDir,
+      items: [{ title: '第2章 闭环方法', targetChars: 5000, createBrief: true }],
+    });
+    assert.equal(scafRes.structuredContent.scaffold.createdFiles.length, 2);
+
+    const renRes = await callTool('rename_chapter_file', {
+      project_dir: projDir,
+      old_file_name: '01-第一 章 测试.md',
+      new_file_name: '01-第一章-聚焦重构.md',
+    });
+    assert.equal(renRes.structuredContent.renameResult.renamed, true);
+    assert.ok(renRes.structuredContent.activeProject.bookMeta.parts[0].chapters.includes('01-第一章-聚焦重构.md'));
+
+    // 5j. P4 Module J: Search & Status update
+    const srchRes = await callTool('search_project_text', {
+      project_dir: projDir,
+      query: 'S999',
+      scope: 'drafts',
+    });
+    assert.equal(srchRes.structuredContent.totalMatches, 1);
+
+    const stRes = await callTool('update_project_status', {
+      project_dir: projDir,
+      stage: 'Stage 5 审稿与去 AI 味',
+      completed_chapters: '2 章',
+      next_steps: '完成十二项复核',
+    });
+    assert.equal(stRes.structuredContent.activeProject.currentStageId, '5');
+
     // 6. Reset state
     await callTool('reset_studio_state', {});
     const openFresh = await callTool('open_studio', {});

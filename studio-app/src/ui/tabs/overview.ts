@@ -8,6 +8,7 @@ import {
   buildWordlistAndRosterSvg,
 } from '../charts.js';
 import { openBookTargetsModal, openInlineEditor, openNewBookWizard } from '../modals.js';
+import { openStatusEditorModal } from '../p4modals.js';
 import { actions, el, escapeHtml, openFileInAuxPane, state } from '../state.js';
 import { ARTIFACT_ITEMS, STAGES } from '../types.js';
 
@@ -247,11 +248,14 @@ export function renderOverviewTab() {
     <div class="subcard">
       <div class="subcard-title">
         <span>STATUS.md 状态摘要</span>
-        ${
-          p.status.exists
-            ? `<button class="btn" id="btnOpenStatus" type="button">打开 STATUS.md</button>`
-            : `<span class="badge badge-warn">项目根目录暂无 STATUS.md</span>`
-        }
+        <div class="controls">
+          <button class="btn" id="btnEditStatusMeta" type="button">更新阶段/进展</button>
+          ${
+            p.status.exists
+              ? `<button class="btn" id="btnOpenStatus" type="button">打开 STATUS.md</button>`
+              : `<span class="badge badge-warn">项目根目录暂无 STATUS.md</span>`
+          }
+        </div>
       </div>
 
       <div class="status-list">
@@ -286,6 +290,7 @@ export function renderOverviewTab() {
     actions.renderPipeline();
     el('pipeline').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
+  document.getElementById('btnEditStatusMeta')?.addEventListener('click', () => openStatusEditorModal(p));
   document.getElementById('btnBookTargets')?.addEventListener('click', () => openBookTargetsModal(p));
 
   root.querySelectorAll<HTMLButtonElement>('[data-chart-mode]').forEach((btn) => {

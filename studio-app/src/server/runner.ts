@@ -119,7 +119,8 @@ export async function buildDeliverable(params: {
 
   if (want('epub')) {
     const outEpub = path.join(resolved, `${safePrefix}.epub`);
-    const args = ['--dir', 'drafts/', '--title', params.title, '--output', outEpub];
+    const args = ['--dir', 'drafts/', '--title', params.title, '--theme', effectiveVisualTheme, '--output', outEpub];
+    if (params.subtitle) args.push('--subtitle', params.subtitle);
     if (params.author) args.push('--author', params.author);
     if (coverPath) args.push('--cover', coverPath);
     if (flyleafPath) {

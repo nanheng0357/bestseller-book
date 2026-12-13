@@ -38,22 +38,73 @@ from blocks import parse_blocks, split_title_body  # noqa: E402
 from blocks import strip_cites as _strip_cites  # noqa: E402
 from blocks import chapter_sort_key  # noqa: E402
 
-CSS = (
-    "body { font-family: serif; line-height: 1.8; margin: 5%; }\n"
-    "h1 { font-size: 1.5em; text-align: center; margin: 2em 0 1em; }\n"
-    "h2 { font-size: 1.2em; margin: 1.5em 0 0.8em; }\n"
-    "p { text-indent: 2em; margin: 0.5em 0; text-align: justify; }\n"
-    ".title-page { text-align: center; margin-top: 30%; }\n"
-    ".title-page h1 { font-size: 2em; }\n"
-    ".title-page .author { margin-top: 2em; font-size: 1.1em; }\n"
-    ".flyleaf-guide { margin-top: 2.2em; text-align: center; text-indent: 0; }\n"
-    ".flyleaf-guide img { max-width: 150px; height: auto; border-radius: 6px; }\n"
-    ".flyleaf-guide .guide-cap { margin-top: 0.6em; font-size: 0.9em; color: #766f69; line-height: 1.6; }\n"
-    "table { border-collapse: collapse; margin: 1em 0; width: 100%; }\n"
-    "th, td { border: 1px solid #999; padding: 0.4em 0.6em; text-align: left; }\n"
-    "th { background: #f5f0e8; }\n"
-    ".figcap { font-size: 0.85em; color: #766f69; }\n"
-)
+EPUB_THEMES = {
+    "copper": {
+        "accent": "#A77638",
+        "line": "#C6A67D",
+        "quote_bg": "#F9F6F1",
+        "warn_bg": "#FCF8F0",
+        "warn_accent": "#9C3227",
+        "tbl_bg": "#F5F0E8",
+        "ink": "#232323",
+    },
+    "business": {
+        "accent": "#2F5D8A",
+        "line": "#6F93B8",
+        "quote_bg": "#F2F6FA",
+        "warn_bg": "#F8F4F4",
+        "warn_accent": "#9E3434",
+        "tbl_bg": "#E5ECF4",
+        "ink": "#1C2733",
+    },
+    "warm": {
+        "accent": "#A4713A",
+        "line": "#CFA574",
+        "quote_bg": "#FAF5EC",
+        "warn_bg": "#FDF6EE",
+        "warn_accent": "#B0563A",
+        "tbl_bg": "#F4EBDD",
+        "ink": "#2C221A",
+    },
+    "magazine": {
+        "accent": "#8A5A2B",
+        "line": "#B03A2E",
+        "quote_bg": "#F9F4EE",
+        "warn_bg": "#FCF2F0",
+        "warn_accent": "#B03A2E",
+        "tbl_bg": "#F2E9DF",
+        "ink": "#251F1B",
+    },
+}
+
+
+def build_css(theme_name="copper"):
+    th = EPUB_THEMES.get(theme_name, EPUB_THEMES["copper"])
+    return (
+        f"body {{ font-family: serif; line-height: 1.8; margin: 5%; color: {th['ink']}; }}\n"
+        f"h1 {{ font-size: 1.5em; text-align: center; margin: 2em 0 1em; color: {th['ink']}; }}\n"
+        f"h2 {{ font-size: 1.2em; margin: 1.5em 0 0.8em; color: {th['accent']}; border-bottom: 1px solid {th['line']}; padding-bottom: 0.25em; }}\n"
+        f"h3 {{ font-size: 1.08em; margin: 1.2em 0 0.5em; color: {th['ink']}; }}\n"
+        "p { text-indent: 2em; margin: 0.5em 0; text-align: justify; }\n"
+        ".title-page { text-align: center; margin-top: 24%; }\n"
+        ".title-page h1 { font-size: 2em; margin-bottom: 0.4em; }\n"
+        f".title-page .subtitle {{ font-size: 1.15em; color: {th['accent']}; margin-bottom: 1.2em; }}\n"
+        ".title-page .author { margin-top: 1.8em; font-size: 1.1em; }\n"
+        ".flyleaf-guide { margin-top: 2.2em; text-align: center; text-indent: 0; }\n"
+        ".flyleaf-guide img { max-width: 150px; height: auto; border-radius: 6px; }\n"
+        ".flyleaf-guide .guide-cap { margin-top: 0.6em; font-size: 0.9em; color: #766f69; line-height: 1.6; }\n"
+        f"blockquote.quote-block {{ margin: 1em 0; padding: 0.65em 0.9em; background: {th['quote_bg']}; border-left: 3px solid {th['line']}; text-indent: 0; }}\n"
+        "blockquote.quote-block p { text-indent: 0; margin: 0.2em 0; }\n"
+        f".warn-block {{ margin: 1em 0; padding: 0.65em 0.9em; background: {th['warn_bg']}; border: 1px solid {th['line']}; border-left: 3px solid {th['warn_accent']}; }}\n"
+        ".warn-block p { text-indent: 0; margin: 0.2em 0; }\n"
+        "table { border-collapse: collapse; margin: 1em 0; width: 100%; }\n"
+        f"th, td {{ border: 1px solid {th['line']}; padding: 0.4em 0.6em; text-align: left; }}\n"
+        f"th {{ background: {th['tbl_bg']}; color: {th['accent']}; }}\n"
+        ".figcap { font-size: 0.85em; color: #766f69; }\n"
+    )
+
+
+CSS = build_css("copper")
 
 XHTML_HEAD = (
     '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -119,12 +170,16 @@ def render_block(block, img_dir, img_state, epub_img_dir):
             cells = "".join("<%s>%s</%s>" % (tag, esc(c), tag) for c in row)
             trs.append("<tr>" + cells + "</tr>")
         return "<table>" + "".join(trs) + "</table>"
-    if kind in ("quote", "warn"):
+    if kind == "quote":
+        inner = "".join("<p>" + esc(l) + "</p>" for l in payload)
+        return '<blockquote class="quote-block">' + inner + "</blockquote>"
+    if kind == "warn":
         lines = [
-            ("⚠ " + l) if kind == "warn" and not l.startswith("⚠") else l
+            ("⚠ " + l) if not l.startswith("⚠") else l
             for l in payload
         ]
-        return "<p>" + "<br/>".join(esc(l) for l in lines) + "</p>"
+        inner = "".join("<p>" + esc(l) + "</p>" for l in lines)
+        return '<div class="warn-block">' + inner + "</div>"
     if kind in ("ul", "ol"):
         tag = "ul" if kind == "ul" else "ol"
         items = "".join("<li>" + esc(i) + "</li>" for i in payload)
@@ -240,7 +295,10 @@ def main():
     ap = argparse.ArgumentParser(description="从文稿目录生成 EPUB(手写 EPUB3 模板 + Info-ZIP 打包)")
     ap.add_argument("--dir", required=True, help="每章一个 .txt/.md 文件的目录")
     ap.add_argument("--title", required=True, help="书名")
+    ap.add_argument("--subtitle", default="", help="副标题,可选")
     ap.add_argument("--author", default="", help="作者署名")
+    ap.add_argument("--theme", default="copper", choices=["copper", "business", "warm", "magazine"], help="视觉配色主题")
+    ap.add_argument("--sample-chapters", type=int, default=0, help="仅打包前 N 章作为试读样本（0=全书）")
     ap.add_argument("--output", required=True, help="输出 .epub 路径")
     ap.add_argument("--cover", default=None, help="封面图片(jpg/png),可选")
     ap.add_argument("--flyleaf-image", default=None, help="扉页二维码/引导图片(jpg/png),可选")
@@ -263,6 +321,8 @@ def main():
     )
     out_abs = os.path.abspath(os.path.expanduser(args.output))
     files = [f for f in files if os.path.abspath(os.path.join(args.dir, f)) != out_abs]
+    if args.sample_chapters and args.sample_chapters > 0:
+        files = files[: args.sample_chapters]
     if not files:
         print("ERROR: 目录下没有找到 .txt/.md 稿件文件")
         return 1
@@ -286,7 +346,7 @@ def main():
             "  </rootfiles>\n</container>\n"
         )
     with open(os.path.join(epub_dir, "style.css"), "w", encoding="utf-8") as f:
-        f.write(CSS)
+        f.write(build_css(args.theme))
 
     chapters = []
     img_state = ([1], {})
@@ -336,7 +396,8 @@ def main():
     tp = XHTML_HEAD.format(title=esc(args.title))
     tp += (
         '<div class="title-page"><h1>' + esc(args.title) + "</h1>"
-        + ( '<div class="author">' + esc(args.author) + "</div>" if args.author else "" )
+        + ('<div class="subtitle">' + esc(args.subtitle) + "</div>" if args.subtitle else "")
+        + ('<div class="author">' + esc(args.author) + "</div>" if args.author else "")
         + flyleaf_html
         + "</div>\n" + XHTML_TAIL
     )

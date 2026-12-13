@@ -54,13 +54,25 @@ class SharedBinTests(unittest.TestCase):
                 out_dir.mkdir()
                 cmds = [
                     [sys.executable, str(bin_dir / 'make_docx.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--theme', 'business', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.docx')],
-                    [sys.executable, str(bin_dir / 'make_epub.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.epub')],
+                    [sys.executable, str(bin_dir / 'make_epub.py'), '--dir', str(drafts), '--title', '测试书', '--subtitle', '副标题测试', '--author', '测试作者', '--theme', 'business', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.epub')],
+                    [sys.executable, str(bin_dir / 'make_epub.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--sample-chapters', '2', '--strip-cites', '--output', str(out_dir / 'sample.epub')],
                     [sys.executable, str(bin_dir / 'make_html.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--preset', 'business', '--brand-image', str(qr), '--brand-guide', '自定义引导|换行文案', '--strip-cites', '--output', str(out_dir / 'book.html')],
+                    [sys.executable, str(bin_dir / 'make_html.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--sample-chapters', '2', '--strip-cites', '--output', str(out_dir / 'sample.html')],
                     [sys.executable, str(bin_dir / 'make_pdf_md.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--theme', 'business', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.md')],
                 ]
                 for cmd in cmds:
                     res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
                     self.assertEqual(res.returncode, 0, f'{label} failed {cmd[1]}:\n{res.stdout}\n{res.stderr}')
+
+                import zipfile
+                with zipfile.ZipFile(out_dir / 'book.epub', 'r') as zf:
+                    css_txt = zf.read('EPUB/style.css').decode('utf-8')
+                    title_xhtml = zf.read('EPUB/title.xhtml').decode('utf-8')
+                    self.assertIn('#2F5D8A', css_txt)
+                    self.assertIn('副标题测试', title_xhtml)
+                with zipfile.ZipFile(out_dir / 'sample.epub', 'r') as szf:
+                    ch_files = [n for n in szf.namelist() if n.startswith('EPUB/ch') and n.endswith('.xhtml')]
+                    self.assertEqual(len(ch_files), 2)
 
                 html_txt = (out_dir / 'book.html').read_text(encoding='utf-8')
                 self.assertIn('自定义引导<br>换行文案', html_txt)

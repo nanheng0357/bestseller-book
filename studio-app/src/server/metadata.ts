@@ -219,6 +219,12 @@ export async function loadBookMeta(projectDir: string): Promise<BookMeta> {
       parsed.visualTheme && ['copper', 'business', 'warm', 'magazine'].includes(parsed.visualTheme)
         ? parsed.visualTheme
         : undefined;
+    const reviewChecklist =
+      parsed.reviewChecklist && typeof parsed.reviewChecklist === 'object' && !Array.isArray(parsed.reviewChecklist)
+        ? Object.fromEntries(
+            Object.entries(parsed.reviewChecklist).map(([k, v]) => [k, Boolean(v)]),
+          )
+        : undefined;
     return {
       title: typeof parsed.title === 'string' ? parsed.title : '',
       subtitle: typeof parsed.subtitle === 'string' ? parsed.subtitle : '',
@@ -230,6 +236,7 @@ export async function loadBookMeta(projectDir: string): Promise<BookMeta> {
       minChapterChars: typeof parsed.minChapterChars === 'number' && parsed.minChapterChars > 0 ? parsed.minChapterChars : undefined,
       maxChapterChars: typeof parsed.maxChapterChars === 'number' && parsed.maxChapterChars > 0 ? parsed.maxChapterChars : undefined,
       visualTheme: validTheme,
+      reviewChecklist,
     };
   } catch {
     return {};
@@ -250,6 +257,7 @@ export async function saveBookMeta(projectDir: string, patch: BookMeta) {
     minChapterChars: patch.minChapterChars !== undefined ? (patch.minChapterChars > 0 ? patch.minChapterChars : undefined) : prev.minChapterChars,
     maxChapterChars: patch.maxChapterChars !== undefined ? (patch.maxChapterChars > 0 ? patch.maxChapterChars : undefined) : prev.maxChapterChars,
     visualTheme: patch.visualTheme !== undefined ? patch.visualTheme : prev.visualTheme,
+    reviewChecklist: patch.reviewChecklist !== undefined ? patch.reviewChecklist : prev.reviewChecklist,
   };
   await fs.writeFile(metaPath, JSON.stringify(merged, null, 2), 'utf8');
 }

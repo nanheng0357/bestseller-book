@@ -6,6 +6,7 @@ import {
   openNewBookWizard,
   openResetStudioConfirm,
 } from './ui/modals.js';
+import { openGlobalSearchModal } from './ui/p4modals.js';
 import { renderPipeline, renderTopState } from './ui/pipeline.js';
 import { actions, app, el, reqTokens, showBanner, state } from './ui/state.js';
 import { renderChaptersTab } from './ui/tabs/chapters.js';
@@ -254,8 +255,12 @@ function wireEvents() {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !el('modalBackdrop').classList.contains('hidden')) {
       closeModal();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openGlobalSearchModal(state.project);
     }
   });
+  el('btnGlobalSearch').addEventListener('click', () => openGlobalSearchModal(state.project));
   el('btnNewBook').addEventListener('click', openNewBookWizard);
   el('alertBellBtn').addEventListener('click', openAlertsModal);
   el('btnFooterCheck').addEventListener('click', () => switchTab('check'));

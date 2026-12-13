@@ -53,6 +53,7 @@ export interface BookPart {
 }
 
 export type VisualTheme = 'copper' | 'business' | 'warm' | 'magazine';
+export type ReviewChecklistState = Record<string, boolean>;
 
 export interface BookMeta {
   title?: string;
@@ -65,6 +66,7 @@ export interface BookMeta {
   minChapterChars?: number;
   maxChapterChars?: number;
   visualTheme?: VisualTheme;
+  reviewChecklist?: ReviewChecklistState;
 }
 
 export interface NamingCandidate {
@@ -112,6 +114,41 @@ export interface BlurbPackage {
   rawMarkdown: string;
   path: string;
   exists: boolean;
+}
+
+export interface ProjectAuditResult {
+  orphanCitations: Array<{ citeId: string; file: string; lineNo: number; snippet: string }>;
+  unusedSources: Array<{ id: string; claim: string; status: string }>;
+  pendingOccurrences: Array<{ citeId: string; claim: string; file: string; lineNo: number }>;
+  chapterStructures: Array<{
+    file: string;
+    title: string;
+    chars: number;
+    h2Count: number;
+    quoteCount: number;
+    warnCount: number;
+    tableCount: number;
+    figureCount: number;
+    citeCount: number;
+    plainStretchAlert: boolean;
+  }>;
+  claimsCount: number;
+  hasReviewReport: boolean;
+  hasReaderReport: boolean;
+}
+
+export interface ClaimEntry {
+  chapter: string;
+  claim: string;
+  lineNo: number;
+}
+
+export interface TextSearchMatch {
+  file: string;
+  path: string;
+  lineNo: number;
+  lineText: string;
+  scope: 'drafts' | 'briefs' | 'root';
 }
 
 export interface ProjectOverview {

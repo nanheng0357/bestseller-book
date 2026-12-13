@@ -1,6 +1,7 @@
 import { bindChartTooltips, inferShortLabelFromName } from '../charts.js';
 import { closeModal, openInlineEditor, openModal, openPartsManagerModal } from '../modals.js';
 import { openGlobalReplaceModal, openOutlineComparisonModal } from '../p3modals.js';
+import { openNewChapterModal, openRenameChapterModal } from '../p4modals.js';
 import { el, escapeHtml, openFileInAuxPane, sendPromptToChat, state } from '../state.js';
 import type { BookMeta, ChapterInfo } from '../types.js';
 
@@ -28,6 +29,7 @@ export function buildSingleChapterRowHtml(c: ChapterInfo, origIdx: number, maxCh
         ${c.hasTodoMark ? '<span class="badge badge-warn">含 [待核实]</span>' : ''}
         ${c.briefPath ? `<button class="btn" data-inline-idx="${origIdx}" data-kind="brief" type="button">简报</button>` : ''}
         <button class="btn" data-inline-idx="${origIdx}" data-kind="draft" type="button">阅读/编辑</button>
+        <button class="btn" data-rename-idx="${origIdx}" type="button">改名</button>
         <button class="btn" data-open-idx="${origIdx}" data-kind="draft" type="button">侧边栏</button>
         <select class="select" data-chap-ai-idx="${origIdx}" style="max-width:136px; min-height:28px; padding:3px 8px; font-size:11px;" aria-label="单章 AI 快捷指令">
           <option value="">AI 快捷指令 ▾</option>
@@ -171,6 +173,7 @@ export function renderChaptersTab() {
           }
         </div>
         <div class="controls">
+          <button id="btnNewChapter" class="btn btn-primary" type="button">+ 新建章节</button>
           <button id="btnOutlineCompare" class="btn" type="button">
             大纲对照${(p.outlineComparison?.missingCount || 0) + (p.outlineComparison?.warningCount || 0) > 0 ? ` (${(p.outlineComparison?.missingCount || 0) + (p.outlineComparison?.warningCount || 0)})` : ''}
           </button>
@@ -224,7 +227,14 @@ export function renderChaptersTab() {
     });
   });
 
+  document.getElementById('btnNewChapter')?.addEventListener('click', () => openNewChapterModal(p));
   document.getElementById('btnOutlineCompare')?.addEventListener('click', () => openOutlineComparisonModal(p));
+  root.querySelectorAll<HTMLButtonElement>('[data-rename-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = p.chapters[Number(btn.dataset.renameIdx)];
+      if (item) openRenameChapterModal(p, item.file);
+    });
+  });
   document.getElementById('btnChapterGlobalReplace')?.addEventListener('click', () => openGlobalReplaceModal(p.projectDir, 'custom'));
   document.getElementById('btnManageParts')?.addEventListener('click', () => openPartsManagerModal(p));
   document.getElementById('btnTogglePartGroup')?.addEventListener('click', () => {

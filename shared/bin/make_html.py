@@ -516,6 +516,7 @@ def main():
     ap.add_argument("--brand-guide", default="", help="品牌图/二维码下方引导文案（支持换行或 | 分隔，留空则不显示）")
     ap.add_argument("--sutra-chapters", default="", help="整章经卷装裱的章题关键词，逗号分隔")
     ap.add_argument("--version", default="v1.0")
+    ap.add_argument("--sample-chapters", type=int, default=0, help="仅打包前 N 章作为试读样章（0=全书）")
     ap.add_argument("--output", required=True)
     ap.add_argument("--strip-cites", action="store_true")
     args = ap.parse_args()
@@ -523,6 +524,8 @@ def main():
     files = sorted((f for f in os.listdir(args.dir) if f.lower().endswith((".txt", ".md")) and os.path.isfile(os.path.join(args.dir, f))), key=chapter_sort_key)
     out_abs = os.path.abspath(os.path.expanduser(args.output))
     files = [f for f in files if os.path.abspath(os.path.join(args.dir, f)) != out_abs]
+    if args.sample_chapters and args.sample_chapters > 0:
+        files = files[: args.sample_chapters]
     if not files:
         print("ERROR: 目录下没有找到 .txt/.md 稿件文件")
         return 1

@@ -319,7 +319,9 @@ export async function buildProjectOverview(projectDir: string) {
     hasOutline: rootFiles.some((f) => /大纲|目录|outline/i.test(f)),
     hasFramework: rootFiles.includes('framework.md') || (await exists(path.join(resolved, 'references', 'framework.md'))),
     hasStyleCard: rootFiles.some((f) => /规范卡|style/i.test(f)),
-    hasReviewReport: rootFiles.some((f) => /审稿报告|review/i.test(f)),
+    hasReviewReport: rootFiles.some((f) => /审稿报告|review[-_ ]?report/i.test(f)),
+    hasReaderReport: rootFiles.some((f) => /试读报告|reader[-_ ]?report/i.test(f)),
+    hasClaims: rootFiles.includes('claims.txt'),
     hasDeliveryNote: rootFiles.some((f) => /交付说明|delivery/i.test(f)),
     hasDocx: rootFiles.some((f) => /\.docx$/i.test(f)),
     hasEpub: rootFiles.some((f) => /\.epub$/i.test(f)),
@@ -453,7 +455,11 @@ export async function buildProjectOverview(projectDir: string) {
     '3': [{ label: '写作规范卡', path: findStageFile(/规范卡|style/i) || path.join(resolved, 'style-card.md'), exists: artifacts.hasStyleCard }],
     '3.5': [{ label: '项目状态 (STATUS.md)', path: statusPath, exists: Boolean(statusRaw) }],
     '4': [{ label: '项目状态 (STATUS.md)', path: statusPath, exists: Boolean(statusRaw) }],
-    '5': [{ label: '审稿报告', path: findStageFile(/审稿报告|review/i) || path.join(resolved, 'review-report.md'), exists: artifacts.hasReviewReport }],
+    '5': [
+      { label: '审稿报告', path: findStageFile(/审稿报告|review[-_ ]?report/i) || path.join(resolved, 'review-report.md'), exists: artifacts.hasReviewReport },
+      { label: '试读报告', path: findStageFile(/试读报告|reader[-_ ]?report/i) || path.join(resolved, 'reader-report.md'), exists: artifacts.hasReaderReport },
+      { label: '核心论点清单 (claims.txt)', path: path.join(resolved, 'claims.txt'), exists: artifacts.hasClaims },
+    ],
     '6': [
       { label: '交付说明', path: findStageFile(/交付说明|delivery/i) || path.join(resolved, '交付说明.md'), exists: artifacts.hasDeliveryNote },
       { label: 'PDF 排版源 (book_source.md)', path: path.join(resolved, 'book_source.md'), exists: rootFiles.includes('book_source.md') },
