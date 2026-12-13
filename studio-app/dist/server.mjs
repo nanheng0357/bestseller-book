@@ -2,12 +2,16 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
-import { spawn } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
+import crypto from "node:crypto";
+import fs6 from "node:fs/promises";
+import path6 from "node:path";
+import { z } from "zod";
+
+// src/server/context.ts
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { z } from "zod";
 var __dirname = path.dirname(fileURLToPath(import.meta.url));
 var APP_URI = "ui://bestseller-book/studio.html";
 function parseArgs(argv) {
@@ -31,10 +35,11 @@ async function loadRecentState() {
     return {
       lastProjectDir: parsed.lastProjectDir,
       recentProjects: Array.isArray(parsed.recentProjects) ? parsed.recentProjects : [],
-      preferredVersion: parsed.preferredVersion === "v1" ? "v1" : "v2"
+      preferredVersion: parsed.preferredVersion === "v1" ? "v1" : "v2",
+      freshStart: Boolean(parsed.freshStart)
     };
   } catch {
-    return { recentProjects: [], preferredVersion: "v2" };
+    return { recentProjects: [], preferredVersion: "v2", freshStart: false };
   }
 }
 async function saveRecentProject(projectDir, version) {
@@ -46,15 +51,76 @@ async function saveRecentProject(projectDir, version) {
     const next = {
       lastProjectDir: normalized,
       recentProjects: list,
-      preferredVersion: version ?? state.preferredVersion ?? "v2"
+      preferredVersion: version ?? state.preferredVersion ?? "v2",
+      freshStart: false
     };
     await fs.writeFile(RECENT_FILE, JSON.stringify(next, null, 2), "utf8");
   } catch {
   }
 }
+async function savePreferredVersion(version) {
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    const state = await loadRecentState();
+    const next = {
+      ...state,
+      preferredVersion: version
+    };
+    await fs.writeFile(RECENT_FILE, JSON.stringify(next, null, 2), "utf8");
+  } catch {
+  }
+}
+async function resetStudioPersistedState() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const entries = await fs.readdir(DATA_DIR, { withFileTypes: true }).catch(() => []);
+  for (const ent of entries) {
+    if (ent.isFile() && ent.name !== "recent.json") {
+      await fs.unlink(path.join(DATA_DIR, ent.name)).catch(() => void 0);
+    }
+  }
+  const freshState = {
+    recentProjects: [],
+    preferredVersion: "v2",
+    freshStart: true
+  };
+  await fs.writeFile(RECENT_FILE, JSON.stringify(freshState, null, 2), "utf8");
+}
+async function readAppHtml() {
+  const overridePath = process.env.BESTSELLER_APP_HTML;
+  const htmlPath = overridePath ? path.resolve(overridePath) : path.join(PLUGIN_ROOT, "studio-app", "dist", "app.html");
+  return fs.readFile(htmlPath, "utf8");
+}
+
+// src/server/metadata.ts
+import { spawn as spawn2 } from "node:child_process";
+import fs3 from "node:fs/promises";
+import path3 from "node:path";
+
+// src/server/utils.ts
+import { spawn } from "node:child_process";
+import fs2 from "node:fs/promises";
+import path2 from "node:path";
+var cachedPythonCmd = null;
+async function resolvePythonCommand() {
+  if (cachedPythonCmd) return cachedPythonCmd;
+  const candidates = process.platform === "win32" ? ["python", "py", "python3"] : ["python3", "python"];
+  for (const cmd of candidates) {
+    const ok = await new Promise((resolve) => {
+      const child = spawn(cmd, ["--version"], { windowsHide: true });
+      child.on("error", () => resolve(false));
+      child.on("close", (code) => resolve(code === 0));
+    });
+    if (ok) {
+      cachedPythonCmd = cmd;
+      return cmd;
+    }
+  }
+  cachedPythonCmd = "python";
+  return "python";
+}
 async function exists(target) {
   try {
-    await fs.access(target);
+    await fs2.access(target);
     return true;
   } catch {
     return false;
@@ -62,7 +128,7 @@ async function exists(target) {
 }
 async function isDir(target) {
   try {
-    const st = await fs.stat(target);
+    const st = await fs2.stat(target);
     return st.isDirectory();
   } catch {
     return false;
@@ -72,15 +138,212 @@ async function isBookProjectDir(dirPath) {
   if (!await isDir(dirPath)) return false;
   const markers = ["STATUS.md", "drafts", "briefs", "sources.txt", "terms.txt"];
   for (const m of markers) {
-    if (await exists(path.join(dirPath, m))) return true;
+    if (await exists(path2.join(dirPath, m))) return true;
   }
   return false;
 }
+async function runPythonScript(scriptPath, args, cwd) {
+  const pyCmd = await resolvePythonCommand();
+  return new Promise((resolve, reject) => {
+    const child = spawn(pyCmd, [scriptPath, ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUTF8: "1"
+      },
+      windowsHide: true
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+  });
+}
+var cachedEnvStatus = null;
+async function checkRuntimeEnvironment(forceRefresh = false) {
+  if (!forceRefresh && cachedEnvStatus && Date.now() - cachedEnvStatus.at < 6e4) {
+    return cachedEnvStatus.val;
+  }
+  const pyCmd = await resolvePythonCommand();
+  const probeScript = [
+    "import importlib.util, json, sys",
+    'mods = {"docx": "docx", "pil": "PIL", "reportlab": "reportlab", "pypdf": "pypdf"}',
+    "pkgs = {k: (importlib.util.find_spec(v) is not None) for k, v in mods.items()}",
+    'print(json.dumps({"version": sys.version.split()[0], "packages": pkgs}))'
+  ].join("\n");
+  const pyRes = await new Promise((resolve) => {
+    const child = spawn(pyCmd, ["-c", probeScript], { windowsHide: true });
+    let stdout = "";
+    child.stdout.on("data", (c) => {
+      stdout += c.toString("utf8");
+    });
+    child.on("error", () => resolve({ ok: false, version: "", packages: { docx: false, pil: false, reportlab: false, pypdf: false } }));
+    child.on("close", (code) => {
+      if (code === 0 && stdout.trim()) {
+        try {
+          const parsed = JSON.parse(stdout.trim());
+          resolve({
+            ok: true,
+            version: parsed.version || "",
+            packages: {
+              docx: Boolean(parsed.packages?.docx),
+              pil: Boolean(parsed.packages?.pil),
+              reportlab: Boolean(parsed.packages?.reportlab),
+              pypdf: Boolean(parsed.packages?.pypdf)
+            }
+          });
+          return;
+        } catch {
+        }
+      }
+      resolve({ ok: false, version: "", packages: { docx: false, pil: false, reportlab: false, pypdf: false } });
+    });
+  });
+  const pdfSkillDir = path2.resolve(PLUGIN_ROOT, "..", "book-pdf-style", "skills", "local-book-pdf-style");
+  const pdfSkillReady = await exists(path2.join(pdfSkillDir, "build.py")) && await exists(path2.join(pdfSkillDir, "bin", "check.py"));
+  const pkgNames = [
+    ["docx", "python-docx"],
+    ["pil", "pillow"],
+    ["reportlab", "reportlab"],
+    ["pypdf", "pypdf"]
+  ];
+  const missingPackages = pkgNames.filter(([k]) => !pyRes.packages[k]).map(([, pipName]) => pipName);
+  const allReady = pyRes.ok && missingPackages.length === 0 && pdfSkillReady;
+  const installHint = missingPackages.length > 0 ? `${pyCmd} -m pip install ${missingPackages.join(" ")}` : "";
+  const val = {
+    pythonCmd: pyCmd,
+    pythonOk: pyRes.ok,
+    pythonVersion: pyRes.version,
+    packages: pyRes.packages,
+    pdfSkillReady,
+    allReady,
+    missingPackages,
+    installHint,
+    checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  cachedEnvStatus = { at: Date.now(), val };
+  return val;
+}
+function assertInsideProject(projectDir, targetPath) {
+  const root = path2.resolve(projectDir);
+  const resolvedTarget = path2.isAbsolute(targetPath) ? path2.resolve(targetPath) : path2.resolve(root, targetPath);
+  const rel = path2.relative(root, resolvedTarget);
+  if (rel.startsWith("..") || path2.isAbsolute(rel)) {
+    throw new Error(`\u62D2\u7EDD\u8BBF\u95EE\u9879\u76EE\u76EE\u5F55\u4E4B\u5916\u7684\u8DEF\u5F84: ${targetPath}`);
+  }
+  return resolvedTarget;
+}
+async function generateThumbnailsBatch(imagePaths, maxSide) {
+  if (imagePaths.length === 0) return {};
+  const pyCode = [
+    "import base64, io, json, os, sys",
+    "from PIL import Image",
+    "payload = json.loads(sys.stdin.read())",
+    'max_side = int(payload["max_side"])',
+    "out = {}",
+    'for p in payload["paths"]:',
+    "    try:",
+    "        with Image.open(p) as im:",
+    "            w, h = im.size",
+    '            fmt = "PNG" if p.lower().endswith(".png") and im.mode in ("RGBA", "LA") else "JPEG"',
+    '            if fmt == "JPEG" and im.mode != "RGB":',
+    '                im = im.convert("RGB")',
+    "            im.thumbnail((max_side, max_side))",
+    "            buf = io.BytesIO()",
+    '            if fmt == "JPEG":',
+    '                im.save(buf, format="JPEG", quality=78, optimize=True)',
+    '                mime = "image/jpeg"',
+    "            else:",
+    '                im.save(buf, format="PNG", optimize=True)',
+    '                mime = "image/png"',
+    '            b64 = base64.b64encode(buf.getvalue()).decode("ascii")',
+    '            out[p] = {"width": w, "height": h, "dataUrl": f"data:{mime};base64,{b64}"}',
+    "    except Exception as e:",
+    '        out[p] = {"error": str(e)}',
+    "print(json.dumps(out, ensure_ascii=False))"
+  ].join("\n");
+  const pyCmd = await resolvePythonCommand();
+  const res = await new Promise((resolve) => {
+    const child = spawn(pyCmd, ["-c", pyCode], {
+      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+      windowsHide: true
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (c) => {
+      stdout += c.toString("utf8");
+    });
+    child.stderr.on("data", (c) => {
+      stderr += c.toString("utf8");
+    });
+    child.on("error", (err) => resolve({ code: 1, stdout: "", stderr: String(err) }));
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.stdin.write(JSON.stringify({ paths: imagePaths, max_side: maxSide }));
+    child.stdin.end();
+  });
+  if (res.code === 0 && res.stdout.trim()) {
+    try {
+      return JSON.parse(res.stdout);
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+async function listDirInfo(targetDir) {
+  const drives = [];
+  if (process.platform === "win32") {
+    for (const letter of "CDEFGHIJKL".split("")) {
+      const dp = `${letter}:\\`;
+      if (await isDir(dp)) drives.push(dp);
+    }
+  } else {
+    drives.push("/");
+  }
+  const fallback = process.cwd();
+  const current = targetDir?.trim() ? path2.resolve(targetDir.trim()) : fallback;
+  const validCurrent = await isDir(current) ? current : fallback;
+  const parent = path2.dirname(validCurrent);
+  const parentDir = parent !== validCurrent ? parent : null;
+  const subdirs = [];
+  try {
+    const entries = await fs2.readdir(validCurrent, { withFileTypes: true });
+    for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))) {
+      if (!ent.isDirectory()) continue;
+      if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "$RECYCLE.BIN" || ent.name === "System Volume Information") continue;
+      const full = path2.join(validCurrent, ent.name);
+      subdirs.push({
+        name: ent.name,
+        path: full,
+        isBook: await isBookProjectDir(full)
+      });
+    }
+  } catch {
+  }
+  return {
+    currentDir: validCurrent,
+    parentDir,
+    drives,
+    subdirs: subdirs.slice(0, 80)
+  };
+}
+
+// src/server/metadata.ts
 function parseStatusMarkdown(content) {
   const result = {};
   const lines = content.split(/\r?\n/);
   const fieldMap = [
     ["project", /^[-*]\s*项目[：:]\s*(.+)$/],
+    ["author", /^[-*]\s*作者[：:]\s*(.+)$/],
     ["stage", /^[-*]\s*当前阶段[：:]\s*(.+)$/],
     ["updatedAt", /^[-*]\s*最后更新[：:]\s*(.+)$/],
     ["completedChapters", /^[-*]\s*已完成章节[：:]\s*(.+)$/],
@@ -100,6 +363,12 @@ function parseStatusMarkdown(content) {
     }
   }
   return result;
+}
+function inferLockedVersion(statusParsed, statusRaw) {
+  const hints = [statusParsed.stage || "", statusParsed.notes || "", statusRaw.slice(0, 600)].join("\n");
+  if (/版本锁定\s*[:：]?\s*V1\b|\bV1\b\s*经典版|\(V1\)|（V1）/i.test(hints)) return "v1";
+  if (/版本锁定\s*[:：]?\s*V2\b|\bV2\b\s*四源融合|\(V2\)|（V2）/i.test(hints)) return "v2";
+  return void 0;
 }
 function inferStageId(stageText, artifacts, draftCount, briefCount) {
   const s = stageText || "";
@@ -133,39 +402,363 @@ function extractFirstHeading(text, fallbackName) {
   }
   return fallbackName;
 }
+function getChapterSortTuple(name) {
+  const base = path3.basename(name);
+  if (/^(?:序言?|自序|前言|引言|导言|preface|intro)/i.test(base)) {
+    return [0, 0, base];
+  }
+  if (/^(?:结语|后记|尾声|附录|致谢|epilogue|appendix)/i.test(base)) {
+    return [2, 0, base];
+  }
+  const chMatch = base.match(/第\s*(\d+)\s*[章讲课节回]/) || base.match(/^(\d+)(?:[-_.\s]|$)/);
+  if (chMatch) {
+    return [1, Number(chMatch[1]), base];
+  }
+  return [1, 99999, base];
+}
+function compareChapterNames(a, b) {
+  const [ga, na, sa] = getChapterSortTuple(a);
+  const [gb, nb, sb] = getChapterSortTuple(b);
+  if (ga !== gb) return ga - gb;
+  if (na !== nb) return na - nb;
+  return sa.localeCompare(sb, "zh-CN");
+}
+function getChapterShortLabel(fileName, index) {
+  const base = path3.basename(fileName);
+  if (/^(?:序言?|自序|前言|引言|导言|preface|intro)/i.test(base)) return "\u5E8F";
+  if (/^(?:结语|后记|尾声|附录|致谢|epilogue|appendix)/i.test(base)) return "\u8DCB";
+  const chMatch = base.match(/第\s*(\d+)\s*[章讲课节回]/) || base.match(/^(\d+)(?:[-_.\s]|$)/);
+  if (chMatch) return String(Number(chMatch[1]));
+  return String(index + 1);
+}
+function getChapterSemanticKey(fileName) {
+  const base = path3.basename(fileName);
+  if (/^(?:序言?|自序|前言|引言|导言|preface|intro)/i.test(base)) return "preface";
+  if (/^(?:结语|后记|尾声|附录|致谢|epilogue|appendix)/i.test(base)) return "epilogue";
+  const chMatch = base.match(/第\s*(\d+)\s*[章讲课节回]/) || base.match(/^(\d+)(?:[-_.\s]|$)/);
+  if (chMatch) return `ch:${Number(chMatch[1])}`;
+  return null;
+}
+function sortToneReportFiles(report) {
+  if (!report || typeof report !== "object") return report;
+  const obj = report;
+  if (!Array.isArray(obj.files)) return report;
+  return {
+    ...obj,
+    files: [...obj.files].sort((a, b) => compareChapterNames(a.file || "", b.file || ""))
+  };
+}
+function parseBookSourceFrontMatter(content) {
+  const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return {};
+  const meta = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const idx = line.indexOf(":");
+    if (idx <= 0) continue;
+    const k = line.slice(0, idx).trim();
+    let v = line.slice(idx + 1).trim();
+    if (v.startsWith('"') && v.endsWith('"') && v.length >= 2) {
+      try {
+        const decoded = JSON.parse(v);
+        v = decoded !== null && decoded !== void 0 ? String(decoded) : "";
+      } catch {
+        v = v.slice(1, -1);
+      }
+    } else if (v.startsWith("'") && v.endsWith("'") && v.length >= 2) {
+      v = v.slice(1, -1);
+    }
+    if (v) meta[k] = v;
+  }
+  return meta;
+}
+async function parseNamingCandidates(projectDir, rootFiles) {
+  const file = rootFiles.find((f) => /书名|naming|title/i.test(f) && /\.(md|txt)$/i.test(f));
+  if (!file) return [];
+  const raw = await fs3.readFile(path3.join(projectDir, file), "utf8").catch(() => "");
+  if (!raw) return [];
+  const results = [];
+  const seen = /* @__PURE__ */ new Set();
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i].trim();
+    const m = ln.match(/《([^《》\n]{2,36})》/);
+    if (!m) continue;
+    const inside = m[1].trim();
+    if (/选题立项|写作规范|交付说明|审稿报告/.test(inside)) continue;
+    let title = inside;
+    let subtitle = "";
+    const colonMatch = inside.match(/^(.+?)[：:](.+)$/);
+    if (colonMatch) {
+      title = colonMatch[1].trim();
+      subtitle = colonMatch[2].trim();
+    } else {
+      const nextSub = (lines[i + 1] || "").trim().match(/^[-*•]?\s*副标题[：:]\s*(.+)$/);
+      if (nextSub) subtitle = nextSub[1].trim();
+    }
+    const key = `${title}|${subtitle}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let sellingPoint = "";
+    const afterTitle = ln.slice((m.index ?? 0) + m[0].length).replace(/^[\s—\-–:：|·]+/, "").trim();
+    if (afterTitle && afterTitle.length <= 80 && !afterTitle.startsWith("#")) {
+      sellingPoint = afterTitle;
+    } else {
+      for (let j = i + 1; j <= Math.min(lines.length - 1, i + 3); j++) {
+        const subLn = lines[j].trim();
+        const spMatch = subLn.match(/^[-*•]?\s*(?:一句话卖点|核心卖点|卖点)[：:]\s*(.+)$/);
+        if (spMatch) {
+          sellingPoint = spMatch[1].trim();
+          break;
+        }
+      }
+    }
+    results.push({ title, subtitle, sellingPoint });
+    if (results.length >= 10) break;
+  }
+  return results;
+}
+async function loadBookMeta(projectDir) {
+  const metaPath = path3.join(projectDir, "book-meta.json");
+  if (!await exists(metaPath)) return {};
+  try {
+    const raw = await fs3.readFile(metaPath, "utf8");
+    const parsed = JSON.parse(raw);
+    const parts = Array.isArray(parsed.parts) ? parsed.parts.filter((p) => p && typeof p.title === "string" && p.title.trim()).map((p) => ({
+      title: p.title.trim(),
+      chapters: Array.isArray(p.chapters) ? p.chapters.filter((c) => typeof c === "string" && c.trim()) : []
+    })) : void 0;
+    const validTheme = parsed.visualTheme && ["copper", "business", "warm", "magazine"].includes(parsed.visualTheme) ? parsed.visualTheme : void 0;
+    return {
+      title: typeof parsed.title === "string" ? parsed.title : "",
+      subtitle: typeof parsed.subtitle === "string" ? parsed.subtitle : "",
+      author: typeof parsed.author === "string" ? parsed.author : "",
+      flyleafImage: typeof parsed.flyleafImage === "string" ? parsed.flyleafImage : "",
+      flyleafCaption: typeof parsed.flyleafCaption === "string" ? parsed.flyleafCaption : "",
+      parts,
+      targetTotalChars: typeof parsed.targetTotalChars === "number" && parsed.targetTotalChars > 0 ? parsed.targetTotalChars : void 0,
+      minChapterChars: typeof parsed.minChapterChars === "number" && parsed.minChapterChars > 0 ? parsed.minChapterChars : void 0,
+      maxChapterChars: typeof parsed.maxChapterChars === "number" && parsed.maxChapterChars > 0 ? parsed.maxChapterChars : void 0,
+      visualTheme: validTheme
+    };
+  } catch {
+    return {};
+  }
+}
+async function saveBookMeta(projectDir, patch) {
+  const metaPath = path3.join(projectDir, "book-meta.json");
+  const prev = await loadBookMeta(projectDir);
+  const merged = {
+    title: patch.title !== void 0 ? patch.title.trim() : prev.title || "",
+    subtitle: patch.subtitle !== void 0 ? patch.subtitle.trim() : prev.subtitle || "",
+    author: patch.author !== void 0 ? patch.author.trim() : prev.author || "",
+    flyleafImage: patch.flyleafImage !== void 0 ? patch.flyleafImage.trim() : prev.flyleafImage || "",
+    flyleafCaption: patch.flyleafCaption !== void 0 ? patch.flyleafCaption.trim() : prev.flyleafCaption || "",
+    parts: patch.parts !== void 0 ? patch.parts : prev.parts,
+    targetTotalChars: patch.targetTotalChars !== void 0 ? patch.targetTotalChars > 0 ? patch.targetTotalChars : void 0 : prev.targetTotalChars,
+    minChapterChars: patch.minChapterChars !== void 0 ? patch.minChapterChars > 0 ? patch.minChapterChars : void 0 : prev.minChapterChars,
+    maxChapterChars: patch.maxChapterChars !== void 0 ? patch.maxChapterChars > 0 ? patch.maxChapterChars : void 0 : prev.maxChapterChars,
+    visualTheme: patch.visualTheme !== void 0 ? patch.visualTheme : prev.visualTheme
+  };
+  await fs3.writeFile(metaPath, JSON.stringify(merged, null, 2), "utf8");
+}
+async function cleanOldFlyleafFiles(figsDir, keepFileName) {
+  const entries = await fs3.readdir(figsDir).catch(() => []);
+  for (const f of entries) {
+    if (/^flyleaf-guide\./i.test(f) && f !== keepFileName) {
+      await fs3.unlink(path3.join(figsDir, f)).catch(() => void 0);
+    }
+  }
+}
+async function convertImageBufferToPng(buf, srcExt, destPng) {
+  const tmpIn = `${destPng}.src${srcExt}`;
+  await fs3.writeFile(tmpIn, buf);
+  const pyCmd = await resolvePythonCommand();
+  const res = await new Promise((resolve) => {
+    const child = spawn2(
+      pyCmd,
+      [
+        "-c",
+        'import sys; from PIL import Image; im = Image.open(sys.argv[1]); im.convert("RGBA" if im.mode in ("RGBA","LA","P") else "RGB").save(sys.argv[2], "PNG")',
+        tmpIn,
+        destPng
+      ],
+      { windowsHide: true }
+    );
+    let stderr = "";
+    child.stderr.on("data", (c) => {
+      stderr += c.toString("utf8");
+    });
+    child.on("error", (err) => resolve({ code: 1, stderr: String(err) }));
+    child.on("close", (code) => resolve({ code: code ?? 1, stderr }));
+  });
+  await fs3.unlink(tmpIn).catch(() => void 0);
+  if (res.code !== 0) {
+    throw new Error(`\u8F6C\u6362 ${srcExt} \u56FE\u7247\u4E3A PNG \u5931\u8D25\uFF0C\u8BF7\u6539\u7528 PNG \u6216 JPG \u56FE\u7247\uFF1A${res.stderr.slice(0, 120)}`);
+  }
+}
+async function resolveOrSaveFlyleafImage(projectDir, opts) {
+  const b64Raw = (opts.imageBase64 || "").trim();
+  if (b64Raw) {
+    let ext = path3.extname(opts.imageName || "").toLowerCase();
+    let base64Body = b64Raw;
+    const dataUriMatch = b64Raw.match(/^data:image\/([a-z0-9+.-]+);base64,(.+)$/i);
+    if (dataUriMatch) {
+      const sub = dataUriMatch[1].toLowerCase();
+      if (!ext) {
+        ext = sub === "jpeg" ? ".jpg" : sub === "svg+xml" ? ".svg" : `.${sub.replace(/[^a-z0-9]/g, "") || "png"}`;
+      }
+      base64Body = dataUriMatch[2];
+    }
+    if (ext === ".svg") {
+      throw new Error("\u6249\u9875\u5F15\u5BFC\u56FE\u6682\u4E0D\u652F\u6301 SVG \u683C\u5F0F\uFF0C\u8BF7\u4E0A\u4F20 PNG\u3001JPG \u6216 WEBP \u56FE\u7247\u3002");
+    }
+    if (![".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext)) {
+      ext = ".png";
+    }
+    const buf = Buffer.from(base64Body, "base64");
+    if (buf.byteLength === 0 || buf.byteLength > 8 * 1024 * 1024) {
+      throw new Error("\u6249\u9875\u5F15\u5BFC\u56FE\u7247\u5927\u5C0F\u987B\u5728 1 B ~ 8 MB \u4E4B\u95F4");
+    }
+    const figsDir = path3.join(projectDir, "drafts", "figs");
+    await fs3.mkdir(figsDir, { recursive: true });
+    if (ext === ".webp" || ext === ".gif") {
+      const outPng = path3.join(figsDir, "flyleaf-guide.png");
+      await convertImageBufferToPng(buf, ext, outPng);
+      await cleanOldFlyleafFiles(figsDir, "flyleaf-guide.png");
+      return outPng;
+    }
+    const outName = `flyleaf-guide${ext}`;
+    const outPath = path3.join(figsDir, outName);
+    await fs3.writeFile(outPath, buf);
+    await cleanOldFlyleafFiles(figsDir, outName);
+    return outPath;
+  }
+  const p = (opts.imagePath || "").trim();
+  if (!p) return "";
+  const cand = path3.isAbsolute(p) ? path3.resolve(p) : path3.resolve(projectDir, p);
+  if (await exists(cand)) {
+    const ext = path3.extname(cand).toLowerCase() || ".png";
+    if (ext === ".svg") {
+      throw new Error("\u6249\u9875\u5F15\u5BFC\u56FE\u6682\u4E0D\u652F\u6301 SVG \u683C\u5F0F\uFF0C\u8BF7\u6539\u7528 PNG\u3001JPG \u6216 WEBP \u56FE\u7247\u3002");
+    }
+    const figsDir = path3.join(projectDir, "drafts", "figs");
+    if (ext === ".webp" || ext === ".gif") {
+      await fs3.mkdir(figsDir, { recursive: true });
+      const buf = await fs3.readFile(cand);
+      const outPng = path3.join(figsDir, "flyleaf-guide.png");
+      await convertImageBufferToPng(buf, ext, outPng);
+      await cleanOldFlyleafFiles(figsDir, "flyleaf-guide.png");
+      return outPng;
+    }
+    const relToRoot = path3.relative(projectDir, cand);
+    if (relToRoot.startsWith("..") || path3.isAbsolute(relToRoot)) {
+      await fs3.mkdir(figsDir, { recursive: true });
+      const destName = `flyleaf-guide${ext}`;
+      const dest = path3.join(figsDir, destName);
+      await fs3.copyFile(cand, dest);
+      await cleanOldFlyleafFiles(figsDir, destName);
+      return dest;
+    }
+    return cand;
+  }
+  return p;
+}
+function toPortableBookSourcePath(projectDir, filePath) {
+  const clean = filePath.trim();
+  if (!clean) return "";
+  const abs = path3.isAbsolute(clean) ? path3.resolve(clean) : path3.resolve(projectDir, clean);
+  const relDrafts = path3.relative(path3.join(projectDir, "drafts"), abs);
+  if (relDrafts && !relDrafts.startsWith("..") && !path3.isAbsolute(relDrafts)) {
+    return relDrafts.replace(/\\/g, "/");
+  }
+  const relRoot = path3.relative(projectDir, abs);
+  if (relRoot && !relRoot.startsWith("..") && !path3.isAbsolute(relRoot)) {
+    return relRoot.replace(/\\/g, "/");
+  }
+  return clean.replace(/\\/g, "/");
+}
+async function syncBookSourceFrontMatter(projectDir, bookSourcePath, updates) {
+  if (!await exists(bookSourcePath)) return;
+  const raw = await fs3.readFile(bookSourcePath, "utf8");
+  const fmMatch = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
+  if (!fmMatch) return;
+  const lines = fmMatch[2].split(/\r?\n/);
+  const upsert = (key, val, removeWhenEmpty = false) => {
+    const clean = (val || "").trim();
+    const idx = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
+    if (clean) {
+      const lineText = `${key}: ${clean}`;
+      if (idx >= 0) lines[idx] = lineText;
+      else lines.push(lineText);
+    } else if (idx >= 0 && removeWhenEmpty) {
+      lines.splice(idx, 1);
+    }
+  };
+  if (updates.title !== void 0 && updates.title.trim()) {
+    upsert("title", updates.title);
+  }
+  if (updates.subtitle !== void 0) {
+    upsert("subtitle", updates.subtitle, true);
+  }
+  if (updates.author !== void 0 && updates.author.trim()) {
+    upsert("author", updates.author);
+  }
+  if (updates.cover !== void 0) {
+    upsert("cover", updates.cover ? toPortableBookSourcePath(projectDir, updates.cover) : "", true);
+  }
+  if (updates.flyleafImage !== void 0) {
+    upsert("flyleaf_image", updates.flyleafImage ? toPortableBookSourcePath(projectDir, updates.flyleafImage) : "", true);
+    const capOneLine = (updates.flyleafCaption || "").split(/\r?\n|\|/).map((s) => s.trim()).filter(Boolean).join(" | ");
+    upsert("flyleaf_caption", updates.flyleafImage ? capOneLine : "", true);
+  }
+  const nextContent = fmMatch[1] + lines.join("\n") + fmMatch[3] + raw.slice(fmMatch[0].length);
+  if (nextContent !== raw) {
+    await fs3.writeFile(bookSourcePath, nextContent, "utf8");
+  }
+}
+
+// src/server/runner.ts
+import { spawn as spawn3 } from "node:child_process";
+import fs5 from "node:fs/promises";
+import path5 from "node:path";
+
+// src/server/scanner.ts
+import fs4 from "node:fs/promises";
+import os from "node:os";
+import path4 from "node:path";
 async function scanProjects(extraRoots = []) {
   const recent = await loadRecentState();
   const candidates = /* @__PURE__ */ new Set();
   const roots = [
     ...extraRoots,
     process.cwd(),
-    path.join(process.cwd(), "books"),
-    path.join(os.homedir(), ".gemini", "antigravity", "scratch")
+    path4.join(process.cwd(), "books"),
+    path4.join(os.homedir(), ".gemini", "antigravity", "scratch")
   ];
   for (const p of recent.recentProjects) {
-    candidates.add(path.resolve(p));
+    candidates.add(path4.resolve(p));
   }
   for (const root of roots) {
-    const resolved = path.resolve(root);
+    const resolved = path4.resolve(root);
     if (!await isDir(resolved)) continue;
     if (await isBookProjectDir(resolved)) {
       candidates.add(resolved);
     }
     try {
-      const entries = await fs.readdir(resolved, { withFileTypes: true });
+      const entries = await fs4.readdir(resolved, { withFileTypes: true });
       for (const ent of entries) {
         if (!ent.isDirectory()) continue;
         if (ent.name.startsWith(".") || ent.name === "node_modules") continue;
-        const sub = path.join(resolved, ent.name);
+        const sub = path4.join(resolved, ent.name);
         if (await isBookProjectDir(sub)) {
           candidates.add(sub);
         }
-        const subBooks = path.join(sub, "books");
+        const subBooks = path4.join(sub, "books");
         if (await isDir(subBooks)) {
-          const bookEntries = await fs.readdir(subBooks, { withFileTypes: true });
+          const bookEntries = await fs4.readdir(subBooks, { withFileTypes: true });
           for (const b of bookEntries) {
             if (b.isDirectory()) {
-              const bp = path.join(subBooks, b.name);
+              const bp = path4.join(subBooks, b.name);
               if (await isBookProjectDir(bp)) candidates.add(bp);
             }
           }
@@ -177,21 +770,21 @@ async function scanProjects(extraRoots = []) {
   const projects = [];
   for (const dir of candidates) {
     if (!await isBookProjectDir(dir)) continue;
-    const statusPath = path.join(dir, "STATUS.md");
-    const draftsPath = path.join(dir, "drafts");
-    const briefsPath = path.join(dir, "briefs");
+    const statusPath = path4.join(dir, "STATUS.md");
+    const draftsPath = path4.join(dir, "drafts");
+    const briefsPath = path4.join(dir, "briefs");
     const hasStatus = await exists(statusPath);
     const hasDrafts = await isDir(draftsPath);
     const hasBriefs = await isDir(briefsPath);
     let draftCount = 0;
     if (hasDrafts) {
-      const files = await fs.readdir(draftsPath);
+      const files = await fs4.readdir(draftsPath);
       draftCount = files.filter((f) => /\.(md|txt)$/i.test(f)).length;
     }
-    let name = path.basename(dir);
+    let name = path4.basename(dir);
     let currentStage = "\u672A\u8BB0\u5F55";
     if (hasStatus) {
-      const raw = await fs.readFile(statusPath, "utf8");
+      const raw = await fs4.readFile(statusPath, "utf8");
       const parsed = parseStatusMarkdown(raw);
       if (parsed.project && !/^（.*）$/.test(parsed.project)) name = parsed.project;
       if (parsed.stage) currentStage = parsed.stage;
@@ -210,7 +803,7 @@ async function scanProjects(extraRoots = []) {
 }
 async function countWordlistEntries(filePath) {
   if (!await exists(filePath)) return { exists: false, count: 0 };
-  const content = await fs.readFile(filePath, "utf8");
+  const content = await fs4.readFile(filePath, "utf8");
   const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith("#"));
   return { exists: true, count: lines.length };
 }
@@ -218,7 +811,7 @@ async function summarizeSources(filePath) {
   if (!await exists(filePath)) {
     return { exists: false, total: 0, verified: 0, pending: 0, unverifiable: 0 };
   }
-  const content = await fs.readFile(filePath, "utf8");
+  const content = await fs4.readFile(filePath, "utf8");
   const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith("#"));
   let verified = 0;
   let pending = 0;
@@ -230,17 +823,37 @@ async function summarizeSources(filePath) {
   }
   return { exists: true, total: lines.length, verified, pending, unverifiable };
 }
+async function summarizeRoster(filePath) {
+  if (!await exists(filePath)) {
+    return { exists: false, total: 0, publicCase: 0, masked: 0, fictional: 0, pending: 0 };
+  }
+  const content = await fs4.readFile(filePath, "utf8");
+  const lines = content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith("#"));
+  let publicCase = 0;
+  let masked = 0;
+  let fictional = 0;
+  let pending = 0;
+  for (const line of lines) {
+    const parts = line.split("|").map((s) => s.trim());
+    const status = parts[2] || "";
+    if (status.includes("\u865A\u6784")) fictional++;
+    else if (status.includes("\u8131\u654F")) masked++;
+    else if (status.includes("\u516C\u5F00")) publicCase++;
+    else pending++;
+  }
+  return { exists: true, total: lines.length, publicCase, masked, fictional, pending };
+}
 async function buildProjectOverview(projectDir) {
-  const resolved = path.resolve(projectDir);
+  const resolved = path4.resolve(projectDir);
   if (!await isDir(resolved)) {
     throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
   }
-  const rootFiles = await fs.readdir(resolved).catch(() => []);
+  const rootFiles = await fs4.readdir(resolved).catch(() => []);
   const artifacts = {
     hasTopicBrief: rootFiles.some((f) => /选题|立项|topic/i.test(f)),
     hasTitleList: rootFiles.some((f) => /书名|naming|title/i.test(f)),
     hasOutline: rootFiles.some((f) => /大纲|目录|outline/i.test(f)),
-    hasFramework: rootFiles.includes("framework.md") || await exists(path.join(resolved, "references", "framework.md")),
+    hasFramework: rootFiles.includes("framework.md") || await exists(path4.join(resolved, "references", "framework.md")),
     hasStyleCard: rootFiles.some((f) => /规范卡|style/i.test(f)),
     hasReviewReport: rootFiles.some((f) => /审稿报告|review/i.test(f)),
     hasDeliveryNote: rootFiles.some((f) => /交付说明|delivery/i.test(f)),
@@ -251,44 +864,55 @@ async function buildProjectOverview(projectDir) {
   };
   let statusRaw = "";
   let statusParsed = {};
-  const statusPath = path.join(resolved, "STATUS.md");
+  const statusPath = path4.join(resolved, "STATUS.md");
   if (await exists(statusPath)) {
-    statusRaw = await fs.readFile(statusPath, "utf8");
+    statusRaw = await fs4.readFile(statusPath, "utf8");
     statusParsed = parseStatusMarkdown(statusRaw);
   }
-  const briefsDir = path.join(resolved, "briefs");
+  const briefsDir = path4.join(resolved, "briefs");
   const briefMap = /* @__PURE__ */ new Map();
+  const briefSemanticMap = /* @__PURE__ */ new Map();
   if (await isDir(briefsDir)) {
-    const bFiles = (await fs.readdir(briefsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort();
+    const bFiles = (await fs4.readdir(briefsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
     for (const f of bFiles) {
-      const fp = path.join(briefsDir, f);
-      const txt = await fs.readFile(fp, "utf8").catch(() => "");
+      const fp = path4.join(briefsDir, f);
+      const txt = await fs4.readFile(fp, "utf8").catch(() => "");
       const key = f.replace(/\.(md|txt)$/i, "");
-      briefMap.set(key, {
+      const item = {
         file: f,
         path: fp,
         title: extractFirstHeading(txt, key)
-      });
+      };
+      briefMap.set(key, item);
+      const semKey = getChapterSemanticKey(f);
+      if (semKey && !briefSemanticMap.has(semKey)) {
+        briefSemanticMap.set(semKey, item);
+      }
     }
   }
-  const draftsDir = path.join(resolved, "drafts");
+  const draftsDir = path4.join(resolved, "drafts");
   const chapters = [];
   let totalChars = 0;
   if (await isDir(draftsDir)) {
-    const dFiles = (await fs.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort();
-    for (const f of dFiles) {
-      const fp = path.join(draftsDir, f);
-      const txt = await fs.readFile(fp, "utf8").catch(() => "");
+    const dFiles = (await fs4.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
+    for (let i = 0; i < dFiles.length; i++) {
+      const f = dFiles[i];
+      const fp = path4.join(draftsDir, f);
+      const txt = await fs4.readFile(fp, "utf8").catch(() => "");
       const chars = countEffectiveChars(txt);
       totalChars += chars;
       const stem = f.replace(/\.(md|txt)$/i, "");
-      const matchedBrief = briefMap.get(stem);
+      const semKey = getChapterSemanticKey(f);
+      const matchedBrief = briefMap.get(stem) ?? (semKey ? briefSemanticMap.get(semKey) : void 0);
+      const imgMatches = txt.match(/!\[[^\]]*\]\([^)]+\)/g);
       chapters.push({
         file: f,
         path: fp,
         title: extractFirstHeading(txt, stem),
+        shortLabel: getChapterShortLabel(f, i),
         chars,
         hasTodoMark: txt.includes("[\u5F85\u6838\u5B9E]"),
+        imageCount: imgMatches ? imgMatches.length : 0,
         briefPath: matchedBrief?.path,
         briefFile: matchedBrief?.file
       });
@@ -297,59 +921,67 @@ async function buildProjectOverview(projectDir) {
   const extraBriefs = Array.from(briefMap.values()).filter(
     (b) => !chapters.some((c) => c.briefPath === b.path)
   );
-  const figsDir = path.join(draftsDir, "figs");
+  const figsDir = path4.join(draftsDir, "figs");
   let figCount = 0;
   if (await isDir(figsDir)) {
-    const figFiles = await fs.readdir(figsDir);
+    const figFiles = await fs4.readdir(figsDir);
     figCount = figFiles.filter((f) => /\.(png|jpe?g|webp|svg)$/i.test(f)).length;
   }
   const wordlists = {
-    terms: await countWordlistEntries(path.join(resolved, "terms.txt")),
-    banned: await countWordlistEntries(path.join(resolved, "banned.txt")),
-    roster: await countWordlistEntries(path.join(resolved, "roster.txt")),
-    required: await countWordlistEntries(path.join(resolved, "required.txt")),
-    aiFlavor: await countWordlistEntries(path.join(resolved, "ai_flavor.txt")),
-    jargon: await countWordlistEntries(path.join(resolved, "jargon.txt")),
-    sources: await summarizeSources(path.join(resolved, "sources.txt"))
+    terms: await countWordlistEntries(path4.join(resolved, "terms.txt")),
+    banned: await countWordlistEntries(path4.join(resolved, "banned.txt")),
+    roster: await countWordlistEntries(path4.join(resolved, "roster.txt")),
+    required: await countWordlistEntries(path4.join(resolved, "required.txt")),
+    aiFlavor: await countWordlistEntries(path4.join(resolved, "ai_flavor.txt")),
+    jargon: await countWordlistEntries(path4.join(resolved, "jargon.txt")),
+    sources: await summarizeSources(path4.join(resolved, "sources.txt")),
+    rosterSummary: await summarizeRoster(path4.join(resolved, "roster.txt"))
   };
   const currentStageId = inferStageId(statusParsed.stage ?? "", artifacts, chapters.length, briefMap.size);
+  const lockedVersion = inferLockedVersion(statusParsed, statusRaw);
   async function readOptionalJson(fileName) {
-    const fp = path.join(resolved, fileName);
+    const fp = path4.join(resolved, fileName);
     if (!await exists(fp)) return null;
     try {
-      return JSON.parse(await fs.readFile(fp, "utf8"));
+      return JSON.parse(await fs4.readFile(fp, "utf8"));
     } catch {
       return null;
     }
   }
   const toneSnapshots = {
-    before: await readOptionalJson("tone-before.json"),
-    after: await readOptionalJson("tone-after.json")
+    before: sortToneReportFiles(await readOptionalJson("tone-before.json")),
+    after: sortToneReportFiles(await readOptionalJson("tone-after.json"))
   };
+  const deliverables = await collectDeliverables(resolved);
   const findStageFile = (pattern) => {
     const match = rootFiles.find((f) => pattern.test(f));
-    return match ? path.join(resolved, match) : null;
+    return match ? path4.join(resolved, match) : null;
   };
   const stageFiles = {
-    "0": [{ label: "\u9009\u9898\u7ACB\u9879\u4E66", path: findStageFile(/选题|立项|topic/i) || path.join(resolved, "topic-brief.md"), exists: artifacts.hasTopicBrief }],
-    "1": [{ label: "\u4E66\u540D\u5907\u9009\u6E05\u5355", path: findStageFile(/书名|naming|title/i) || path.join(resolved, "naming-candidates.md"), exists: artifacts.hasTitleList }],
+    "0": [{ label: "\u9009\u9898\u7ACB\u9879\u4E66", path: findStageFile(/选题|立项|topic/i) || path4.join(resolved, "topic-brief.md"), exists: artifacts.hasTopicBrief }],
+    "1": [{ label: "\u4E66\u540D\u5907\u9009\u6E05\u5355", path: findStageFile(/书名|naming|title/i) || path4.join(resolved, "naming-candidates.md"), exists: artifacts.hasTitleList }],
     "2": [
-      { label: "\u76EE\u5F55\u4E0E\u5927\u7EB2", path: findStageFile(/大纲|目录|outline/i) || path.join(resolved, "outline.md"), exists: artifacts.hasOutline },
-      { label: "\u7406\u8BBA\u6846\u67B6\u8BF4\u660E\u4E66", path: path.join(resolved, "framework.md"), exists: artifacts.hasFramework }
+      { label: "\u76EE\u5F55\u4E0E\u5927\u7EB2", path: findStageFile(/大纲|目录|outline/i) || path4.join(resolved, "outline.md"), exists: artifacts.hasOutline },
+      { label: "\u7406\u8BBA\u6846\u67B6\u8BF4\u660E\u4E66", path: path4.join(resolved, "framework.md"), exists: artifacts.hasFramework }
     ],
-    "3": [{ label: "\u5199\u4F5C\u89C4\u8303\u5361", path: findStageFile(/规范卡|style/i) || path.join(resolved, "style-card.md"), exists: artifacts.hasStyleCard }],
+    "3": [{ label: "\u5199\u4F5C\u89C4\u8303\u5361", path: findStageFile(/规范卡|style/i) || path4.join(resolved, "style-card.md"), exists: artifacts.hasStyleCard }],
     "3.5": [{ label: "\u9879\u76EE\u72B6\u6001 (STATUS.md)", path: statusPath, exists: Boolean(statusRaw) }],
     "4": [{ label: "\u9879\u76EE\u72B6\u6001 (STATUS.md)", path: statusPath, exists: Boolean(statusRaw) }],
-    "5": [{ label: "\u5BA1\u7A3F\u62A5\u544A", path: findStageFile(/审稿报告|review/i) || path.join(resolved, "review-report.md"), exists: artifacts.hasReviewReport }],
+    "5": [{ label: "\u5BA1\u7A3F\u62A5\u544A", path: findStageFile(/审稿报告|review/i) || path4.join(resolved, "review-report.md"), exists: artifacts.hasReviewReport }],
     "6": [
-      { label: "\u4EA4\u4ED8\u8BF4\u660E", path: findStageFile(/交付说明|delivery/i) || path.join(resolved, "\u4EA4\u4ED8\u8BF4\u660E.md"), exists: artifacts.hasDeliveryNote },
-      { label: "PDF \u6392\u7248\u6E90 (book_source.md)", path: path.join(resolved, "book_source.md"), exists: rootFiles.includes("book_source.md") }
+      { label: "\u4EA4\u4ED8\u8BF4\u660E", path: findStageFile(/交付说明|delivery/i) || path4.join(resolved, "\u4EA4\u4ED8\u8BF4\u660E.md"), exists: artifacts.hasDeliveryNote },
+      { label: "PDF \u6392\u7248\u6E90 (book_source.md)", path: path4.join(resolved, "book_source.md"), exists: rootFiles.includes("book_source.md") }
     ]
   };
+  const bookMeta = await loadBookMeta(resolved);
+  const namingCandidates = await parseNamingCandidates(resolved, rootFiles);
   return {
     projectDir: resolved,
-    projectName: statusParsed.project || path.basename(resolved),
+    projectName: bookMeta.title ? bookMeta.subtitle ? `\u300A${bookMeta.title}\uFF1A${bookMeta.subtitle}\u300B` : `\u300A${bookMeta.title}\u300B` : statusParsed.project || path4.basename(resolved),
     currentStageId,
+    lockedVersion,
+    bookMeta,
+    namingCandidates,
     status: {
       exists: Boolean(statusRaw),
       path: statusPath,
@@ -361,6 +993,8 @@ async function buildProjectOverview(projectDir) {
     stats: {
       chapterCount: chapters.length,
       briefCount: briefMap.size,
+      briefCoveredChapters: chapters.filter((c) => Boolean(c.briefPath)).length,
+      illustratedChapters: chapters.filter((c) => c.imageCount > 0).length,
       totalChars,
       figCount,
       todoChapters: chapters.filter((c) => c.hasTodoMark).length
@@ -368,37 +1002,13 @@ async function buildProjectOverview(projectDir) {
     chapters,
     extraBriefs,
     wordlists,
-    toneSnapshots
+    toneSnapshots,
+    deliverables
   };
-}
-function runPythonScript(scriptPath, args, cwd) {
-  return new Promise((resolve, reject) => {
-    const child = spawn("python", [scriptPath, ...args], {
-      cwd,
-      env: {
-        ...process.env,
-        PYTHONIOENCODING: "utf-8",
-        PYTHONUTF8: "1"
-      },
-      windowsHide: true
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString("utf8");
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString("utf8");
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      resolve({ code: code ?? 1, stdout, stderr });
-    });
-  });
 }
 async function parseSourcesFile(filePath) {
   if (!await exists(filePath)) return [];
-  const content = await fs.readFile(filePath, "utf8");
+  const content = await fs4.readFile(filePath, "utf8");
   const entries = [];
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -417,7 +1027,7 @@ async function parseSourcesFile(filePath) {
 }
 async function parseRosterFile(filePath) {
   if (!await exists(filePath)) return [];
-  const content = await fs.readFile(filePath, "utf8");
+  const content = await fs4.readFile(filePath, "utf8");
   const entries = [];
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -434,28 +1044,67 @@ async function parseRosterFile(filePath) {
   }
   return entries;
 }
-function parseBookSourceFrontMatter(content) {
-  const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!m) return {};
-  const meta = {};
-  for (const line of m[1].split(/\r?\n/)) {
-    const idx = line.indexOf(":");
-    if (idx <= 0) continue;
-    const k = line.slice(0, idx).trim();
-    const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
-    if (v) meta[k] = v;
+async function parseTermsFile(filePath) {
+  if (!await exists(filePath)) return [];
+  const content = await fs4.readFile(filePath, "utf8");
+  const entries = [];
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw || raw.startsWith("#")) continue;
+    const eq = raw.indexOf("=");
+    const standard = (eq >= 0 ? raw.slice(0, eq) : raw).trim();
+    const aliases = eq >= 0 ? raw.slice(eq + 1).trim() : "";
+    if (standard) {
+      entries.push({ standard, aliases, lineNo: i + 1 });
+    }
   }
-  return meta;
+  return entries;
+}
+async function parseBannedFile(filePath) {
+  if (!await exists(filePath)) return [];
+  const content = await fs4.readFile(filePath, "utf8");
+  const entries = [];
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw || raw.startsWith("#")) continue;
+    const isRegex = raw.startsWith("re:");
+    const pattern = (isRegex ? raw.slice(3) : raw).trim();
+    if (pattern) {
+      entries.push({ pattern, isRegex, lineNo: i + 1 });
+    }
+  }
+  return entries;
+}
+async function parseRequiredFile(filePath) {
+  if (!await exists(filePath)) return [];
+  const content = await fs4.readFile(filePath, "utf8");
+  const entries = [];
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw || raw.startsWith("#")) continue;
+    const parts = raw.split("|");
+    let trigger = (parts[0] || "").trim();
+    const isRegex = trigger.startsWith("re:");
+    if (isRegex) trigger = trigger.slice(3).trim();
+    const items = parts.slice(1).join(" | ").trim();
+    if (trigger) {
+      entries.push({ trigger, isRegex, items, lineNo: i + 1 });
+    }
+  }
+  return entries;
 }
 async function collectDeliverables(resolved) {
-  const entries = await fs.readdir(resolved, { withFileTypes: true }).catch(() => []);
+  const entries = await fs4.readdir(resolved, { withFileTypes: true }).catch(() => []);
   const files = entries.filter((e) => e.isFile()).map((e) => e.name);
   async function pick(kind, label, matcher) {
     const matched = files.filter(matcher);
     if (matched.length === 0) return { kind, label, exists: false };
     const name = matched[0];
-    const fp = path.join(resolved, name);
-    const st = await fs.stat(fp).catch(() => null);
+    const fp = path4.join(resolved, name);
+    const st = await fs4.stat(fp).catch(() => null);
     return {
       kind,
       label,
@@ -476,75 +1125,126 @@ async function collectDeliverables(resolved) {
   ];
 }
 async function getProjectRegistries(projectDir) {
-  const resolved = path.resolve(projectDir);
+  const resolved = path4.resolve(projectDir);
   if (!await isDir(resolved)) {
     throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
   }
-  const sourcesPath = path.join(resolved, "sources.txt");
-  const rosterPath = path.join(resolved, "roster.txt");
+  const sourcesPath = path4.join(resolved, "sources.txt");
+  const rosterPath = path4.join(resolved, "roster.txt");
+  const termsPath = path4.join(resolved, "terms.txt");
+  const bannedPath = path4.join(resolved, "banned.txt");
+  const requiredPath = path4.join(resolved, "required.txt");
   const sources = await parseSourcesFile(sourcesPath);
   const roster = await parseRosterFile(rosterPath);
-  const statusPath = path.join(resolved, "STATUS.md");
-  const statusParsed = await exists(statusPath) ? parseStatusMarkdown(await fs.readFile(statusPath, "utf8")) : {};
-  const bookSourcePath = path.join(resolved, "book_source.md");
-  const frontMeta = await exists(bookSourcePath) ? parseBookSourceFrontMatter(await fs.readFile(bookSourcePath, "utf8")) : {};
-  const rootFiles = await fs.readdir(resolved).catch(() => []);
+  const terms = await parseTermsFile(termsPath);
+  const banned = await parseBannedFile(bannedPath);
+  const required = await parseRequiredFile(requiredPath);
+  const statusPath = path4.join(resolved, "STATUS.md");
+  const statusParsed = await exists(statusPath) ? parseStatusMarkdown(await fs4.readFile(statusPath, "utf8")) : {};
+  const bookSourcePath = path4.join(resolved, "book_source.md");
+  const frontMeta = await exists(bookSourcePath) ? parseBookSourceFrontMatter(await fs4.readFile(bookSourcePath, "utf8")) : {};
+  const bookMeta = await loadBookMeta(resolved);
+  const rootFiles = await fs4.readdir(resolved).catch(() => []);
   const coverCandidates = [];
+  const flyleafCandidates = [];
   const coverRegex = /(?:^|[-_\s])(cover|封面)(?:[-_.\s]|$)/i;
   for (const f of rootFiles) {
-    if (/\.(png|jpe?g|webp)$/i.test(f) && coverRegex.test(f)) {
-      coverCandidates.push(path.join(resolved, f));
+    if (/\.(png|jpe?g|webp|gif)$/i.test(f)) {
+      const fp = path4.join(resolved, f);
+      flyleafCandidates.push(fp);
+      if (coverRegex.test(f)) coverCandidates.push(fp);
     }
   }
-  const figsDir = path.join(resolved, "drafts", "figs");
+  const figsDir = path4.join(resolved, "drafts", "figs");
   if (await isDir(figsDir)) {
-    const figFiles = await fs.readdir(figsDir).catch(() => []);
+    const figFiles = await fs4.readdir(figsDir).catch(() => []);
     for (const f of figFiles) {
-      if (/\.(png|jpe?g|webp)$/i.test(f) && coverRegex.test(f)) {
-        coverCandidates.push(path.join(figsDir, f));
+      if (/\.(png|jpe?g|webp|gif)$/i.test(f)) {
+        const fp = path4.join(figsDir, f);
+        flyleafCandidates.push(fp);
+        if (coverRegex.test(f)) coverCandidates.push(fp);
       }
     }
   }
   const coverWeight = (p) => {
-    const base = path.basename(p).toLowerCase();
+    const base = path4.basename(p).toLowerCase();
     if (/cover_full|完整封面/.test(base)) return 0;
-    if (/cover_art|底画/.test(base)) return 2;
     return 1;
   };
   coverCandidates.sort((a, b) => coverWeight(a) - coverWeight(b) || a.localeCompare(b));
-  const rawTitle = frontMeta.title || statusParsed.project || path.basename(resolved);
+  const flyleafWeight = (p) => {
+    const base = path4.basename(p).toLowerCase();
+    if (/flyleaf|qr|qrcode|brand|guide|二维码|微信|公众号|扉页/.test(base)) return 0;
+    if (coverRegex.test(base)) return 2;
+    return 1;
+  };
+  flyleafCandidates.sort((a, b) => flyleafWeight(a) - flyleafWeight(b) || a.localeCompare(b));
+  let resolvedFlyleaf = frontMeta.flyleaf_image || bookMeta.flyleafImage || "";
+  if (resolvedFlyleaf && !path4.isAbsolute(resolvedFlyleaf)) {
+    const fromRoot = path4.resolve(resolved, resolvedFlyleaf);
+    const fromDrafts = path4.resolve(resolved, "drafts", resolvedFlyleaf);
+    if (await exists(fromRoot)) resolvedFlyleaf = fromRoot;
+    else if (await exists(fromDrafts)) resolvedFlyleaf = fromDrafts;
+  }
+  const rawTitle = frontMeta.title || bookMeta.title || statusParsed.project || path4.basename(resolved);
   const cleanTitle = rawTitle.replace(/^[《「]|[》」]$/g, "").trim();
+  const cleanSub = frontMeta.subtitle || bookMeta.subtitle || "";
   return {
     projectDir: resolved,
     sourcesPath,
     rosterPath,
+    termsPath,
+    bannedPath,
+    requiredPath,
     sources,
     roster,
+    terms,
+    banned,
+    required,
+    envStatus: await checkRuntimeEnvironment(false),
     deliverables: await collectDeliverables(resolved),
     coverCandidates,
+    flyleafCandidates,
     defaults: {
       title: cleanTitle,
-      subtitle: frontMeta.subtitle || "",
-      author: frontMeta.author || "",
-      slug: frontMeta.slug || path.basename(resolved),
+      subtitle: cleanSub,
+      author: frontMeta.author || statusParsed.author || bookMeta.author || "",
+      slug: frontMeta.slug || path4.basename(resolved),
       themes: frontMeta.themes || "",
-      filePrefix: cleanTitle.replace(/[\\/:*?"<>|]/g, "").slice(0, 24) || path.basename(resolved),
-      cover: coverCandidates[0] || ""
+      filePrefix: cleanTitle.replace(/[\\/:*?"<>|]/g, "").slice(0, 24) || path4.basename(resolved),
+      cover: coverCandidates[0] || "",
+      flyleafImage: resolvedFlyleaf,
+      flyleafCaption: (frontMeta.flyleaf_caption || bookMeta.flyleafCaption || "").replace(/\s*\|\s*/g, "\n"),
+      visualTheme: bookMeta.visualTheme || "copper"
     }
   };
 }
+
+// src/server/runner.ts
 async function buildDeliverable(params) {
-  const resolved = path.resolve(params.projectDir);
-  const draftsDir = path.join(resolved, "drafts");
+  const resolved = path5.resolve(params.projectDir);
+  const draftsDir = path5.join(resolved, "drafts");
   if (!await isDir(draftsDir)) {
     throw new Error(`\u672A\u627E\u5230 drafts/ \u76EE\u5F55: ${draftsDir}`);
   }
   const skillFolder = params.version === "v1" ? "local-bestseller-book" : "local-bestseller-book-v2";
-  const skillBinDir = path.join(PLUGIN_ROOT, "skills", skillFolder, "bin");
-  const pdfSkillDir = path.resolve(PLUGIN_ROOT, "..", "book-pdf-style", "skills", "local-book-pdf-style");
-  const safePrefix = (params.filePrefix || params.title || path.basename(resolved)).replace(/[\\/:*?"<>|]/g, "").trim() || "book";
+  const skillBinDir = path5.join(PLUGIN_ROOT, "skills", skillFolder, "bin");
+  const pdfSkillDir = path5.resolve(PLUGIN_ROOT, "..", "book-pdf-style", "skills", "local-book-pdf-style");
+  const safePrefix = (params.filePrefix || params.title || path5.basename(resolved)).replace(/[\\/:*?"<>|]/g, "").trim() || "book";
   const stripFlag = params.stripCites !== false;
   const coverPath = params.cover?.trim() || "";
+  const flyleafPath = await resolveOrSaveFlyleafImage(resolved, {
+    imagePath: params.flyleafImage,
+    imageBase64: params.flyleafImageBase64,
+    imageName: params.flyleafImageName
+  });
+  const flyleafCaption = (params.flyleafCaption || "").trim();
+  const prevMeta = await loadBookMeta(resolved);
+  await saveBookMeta(resolved, {
+    author: params.author ?? prevMeta.author,
+    flyleafImage: flyleafPath,
+    flyleafCaption
+  });
   const steps = [];
   async function runStep(stepName, scriptPath, args, outputPath) {
     if (!await exists(scriptPath)) {
@@ -561,7 +1261,7 @@ async function buildDeliverable(params) {
     const res = await runPythonScript(scriptPath, args, resolved);
     let sizeBytes;
     if (outputPath && await exists(outputPath)) {
-      sizeBytes = (await fs.stat(outputPath)).size;
+      sizeBytes = (await fs5.stat(outputPath)).size;
     }
     steps.push({
       step: stepName,
@@ -576,24 +1276,32 @@ async function buildDeliverable(params) {
   }
   const want = (t) => params.target === "all" || params.target === t;
   if (want("docx")) {
-    const outDocx = path.join(resolved, `${safePrefix}.docx`);
+    const outDocx = path5.join(resolved, `${safePrefix}.docx`);
     const args = ["--dir", "drafts/", "--title", params.title, "--output", outDocx];
     if (params.subtitle) args.push("--subtitle", params.subtitle);
     if (params.author) args.push("--author", params.author);
     if (coverPath) args.push("--cover", coverPath);
+    if (flyleafPath) {
+      args.push("--flyleaf-image", flyleafPath);
+      if (flyleafCaption) args.push("--flyleaf-caption", flyleafCaption);
+    }
     if (stripFlag) args.push("--strip-cites");
-    await runStep("\u751F\u6210\u7EC8\u7A3F DOCX", path.join(skillBinDir, "make_docx.py"), args, outDocx);
+    await runStep("\u751F\u6210\u7EC8\u7A3F DOCX", path5.join(skillBinDir, "make_docx.py"), args, outDocx);
   }
   if (want("epub")) {
-    const outEpub = path.join(resolved, `${safePrefix}.epub`);
+    const outEpub = path5.join(resolved, `${safePrefix}.epub`);
     const args = ["--dir", "drafts/", "--title", params.title, "--output", outEpub];
     if (params.author) args.push("--author", params.author);
     if (coverPath) args.push("--cover", coverPath);
+    if (flyleafPath) {
+      args.push("--flyleaf-image", flyleafPath);
+      if (flyleafCaption) args.push("--flyleaf-caption", flyleafCaption);
+    }
     if (stripFlag) args.push("--strip-cites");
-    await runStep("\u751F\u6210 EPUB \u7535\u5B50\u4E66", path.join(skillBinDir, "make_epub.py"), args, outEpub);
+    await runStep("\u751F\u6210 EPUB \u7535\u5B50\u4E66", path5.join(skillBinDir, "make_epub.py"), args, outEpub);
   }
   if (want("html")) {
-    const outHtml = path.join(resolved, `${safePrefix}-\u624B\u673A\u7CBE\u88C5\u7248.html`);
+    const outHtml = path5.join(resolved, `${safePrefix}-\u624B\u673A\u7CBE\u88C5\u7248.html`);
     const args = [
       "--dir",
       "drafts/",
@@ -607,13 +1315,17 @@ async function buildDeliverable(params) {
     if (params.subtitle) args.push("--subtitle", params.subtitle);
     if (params.author) args.push("--author", params.author);
     if (params.slug) args.push("--slug", params.slug);
+    if (flyleafPath) {
+      args.push("--brand-image", flyleafPath);
+      args.push("--brand-guide", flyleafCaption);
+    }
     if (stripFlag) args.push("--strip-cites");
-    await runStep("\u751F\u6210\u7CBE\u88C5 HTML \u7535\u5B50\u4E66", path.join(skillBinDir, "make_html.py"), args, outHtml);
+    await runStep("\u751F\u6210\u7CBE\u88C5 HTML \u7535\u5B50\u4E66", path5.join(skillBinDir, "make_html.py"), args, outHtml);
   }
   const needPdfSample = params.target === "pdf_sample";
   const needFullPdf = want("pdf");
   if (needPdfSample || needFullPdf) {
-    const pdfMdPath = path.join(resolved, "book_source.md");
+    const pdfMdPath = path5.join(resolved, "book_source.md");
     let mdReady = await exists(pdfMdPath);
     if (!mdReady || params.regenPdfMd) {
       const mdArgs = ["--dir", "drafts/", "--title", params.title, "--output", pdfMdPath];
@@ -621,19 +1333,32 @@ async function buildDeliverable(params) {
       if (params.author) mdArgs.push("--author", params.author);
       if (params.slug) mdArgs.push("--slug", params.slug);
       if (coverPath) mdArgs.push("--cover", coverPath);
-      if (params.coverArt?.trim()) mdArgs.push("--cover-art", params.coverArt.trim());
-      if (params.coverAccent?.trim()) mdArgs.push("--cover-accent", params.coverAccent.trim());
-      if (params.sellingPoints?.trim()) mdArgs.push("--selling-points", params.sellingPoints.trim());
-      if (params.coverLayout?.trim()) mdArgs.push("--cover-layout", params.coverLayout.trim());
+      if (flyleafPath) {
+        mdArgs.push("--flyleaf-image", flyleafPath);
+        if (flyleafCaption) mdArgs.push("--flyleaf-caption", flyleafCaption);
+      }
+      const metaJsonPath = path5.join(resolved, "book-meta.json");
+      if (await exists(metaJsonPath)) {
+        mdArgs.push("--parts-json", metaJsonPath);
+      }
       if (stripFlag) mdArgs.push("--strip-cites");
-      mdReady = await runStep("\u751F\u6210 PDF \u6392\u7248\u6E90 Markdown", path.join(skillBinDir, "make_pdf_md.py"), mdArgs, pdfMdPath);
+      mdReady = await runStep("\u751F\u6210 PDF \u6392\u7248\u6E90 Markdown", path5.join(skillBinDir, "make_pdf_md.py"), mdArgs, pdfMdPath);
+    } else if (mdReady) {
+      await syncBookSourceFrontMatter(resolved, pdfMdPath, {
+        title: params.title,
+        subtitle: params.subtitle ?? "",
+        author: params.author,
+        cover: coverPath,
+        flyleafImage: flyleafPath,
+        flyleafCaption
+      });
     }
     if (mdReady) {
-      const buildPy = path.join(pdfSkillDir, "build.py");
-      const checkPdfPy = path.join(pdfSkillDir, "bin", "check.py");
+      const buildPy = path5.join(pdfSkillDir, "build.py");
+      const checkPdfPy = path5.join(pdfSkillDir, "bin", "check.py");
       const pageSize = params.pageSize || "a4";
       if (needPdfSample) {
-        const outSample = path.join(resolved, `${safePrefix}-\u6392\u7248\u6837\u5F20.pdf`);
+        const outSample = path5.join(resolved, `${safePrefix}-\u6392\u7248\u6837\u5F20.pdf`);
         const args = [
           pdfMdPath,
           "-o",
@@ -651,7 +1376,7 @@ async function buildDeliverable(params) {
         }
       }
       if (needFullPdf) {
-        const outPdf = path.join(resolved, `${safePrefix}.pdf`);
+        const outPdf = path5.join(resolved, `${safePrefix}.pdf`);
         const args = [pdfMdPath, "-o", outPdf, "--page-size", pageSize, "--asset-dir", draftsDir];
         if (stripFlag) args.push("--strip-cites");
         const built = await runStep("\u6784\u5EFA\u94DC\u91D1\u5168\u4E66 PDF", buildPy, args, outPdf);
@@ -669,31 +1394,39 @@ async function buildDeliverable(params) {
   };
 }
 async function runCheckScript(params) {
-  const resolved = path.resolve(params.projectDir);
-  const draftsDir = path.join(resolved, "drafts");
+  const resolved = path5.resolve(params.projectDir);
+  const draftsDir = path5.join(resolved, "drafts");
   if (!await isDir(draftsDir)) {
     throw new Error(`\u672A\u627E\u5230 drafts/ \u76EE\u5F55: ${draftsDir}`);
   }
   const skillFolder = params.version === "v1" ? "local-bestseller-book" : "local-bestseller-book-v2";
-  const scriptPath = path.join(PLUGIN_ROOT, "skills", skillFolder, "bin", "check.py");
+  const scriptPath = path5.join(PLUGIN_ROOT, "skills", skillFolder, "bin", "check.py");
   if (!await exists(scriptPath)) {
     throw new Error(`\u627E\u4E0D\u5230\u68C0\u67E5\u811A\u672C: ${scriptPath}`);
   }
+  const bookMeta = await loadBookMeta(resolved);
   const args = [scriptPath, "--dir", "drafts/"];
   if (typeof params.maxSentence === "number" && params.maxSentence > 0) {
     args.push("--max-sentence", String(params.maxSentence));
+  }
+  if (bookMeta.minChapterChars && bookMeta.minChapterChars > 0) {
+    args.push("--min-chapter", String(bookMeta.minChapterChars));
+  }
+  if (bookMeta.maxChapterChars && bookMeta.maxChapterChars > 0) {
+    args.push("--max-chapter", String(bookMeta.maxChapterChars));
   }
   if (params.noHookCheck) {
     args.push("--no-hook-check");
   }
   let toneJsonPath = null;
   if (params.version === "v2") {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    toneJsonPath = path.join(DATA_DIR, `tone-report-${Date.now()}.json`);
+    await fs5.mkdir(DATA_DIR, { recursive: true });
+    toneJsonPath = path5.join(DATA_DIR, `tone-report-${Date.now()}.json`);
     args.push("--tone-json", toneJsonPath);
   }
+  const pyCmd = await resolvePythonCommand();
   const runResult = await new Promise((resolve, reject) => {
-    const child = spawn("python", args, {
+    const child = spawn3(pyCmd, args, {
       cwd: resolved,
       env: {
         ...process.env,
@@ -718,12 +1451,12 @@ async function runCheckScript(params) {
   let toneReport = null;
   if (toneJsonPath) {
     try {
-      const rawTone = await fs.readFile(toneJsonPath, "utf8");
-      toneReport = JSON.parse(rawTone);
+      const rawTone = await fs5.readFile(toneJsonPath, "utf8");
+      toneReport = sortToneReportFiles(JSON.parse(rawTone));
     } catch {
       toneReport = null;
     } finally {
-      await fs.unlink(toneJsonPath).catch(() => void 0);
+      await fs5.unlink(toneJsonPath).catch(() => void 0);
     }
   }
   const issues = [];
@@ -750,7 +1483,13 @@ async function runCheckScript(params) {
       continue;
     }
     if (section && /^\s{2,}/.test(rawLine)) {
-      issues.push({ level: section, text: trimmed });
+      const locMatch = trimmed.match(/^(.+?\.(?:md|txt))(?::(\d+))?(?=[:：\s])/i);
+      const issue = { level: section, text: trimmed };
+      if (locMatch) {
+        issue.fileName = locMatch[1].trim();
+        if (locMatch[2]) issue.lineNo = Number(locMatch[2]);
+      }
+      issues.push(issue);
     }
   }
   return {
@@ -765,11 +1504,8 @@ async function runCheckScript(params) {
     toneReport
   };
 }
-async function readAppHtml() {
-  const overridePath = process.env.BESTSELLER_APP_HTML;
-  const htmlPath = overridePath ? path.resolve(overridePath) : path.join(PLUGIN_ROOT, "studio-app", "dist", "app.html");
-  return fs.readFile(htmlPath, "utf8");
-}
+
+// src/server.ts
 var server = new McpServer({
   name: "bestseller-book-studio",
   version: "0.1.0"
@@ -825,13 +1561,14 @@ registerAppTool(
   },
   async ({ project_dir, workspace_dirs, version }) => {
     const recent = await loadRecentState();
-    const discovered = await scanProjects(workspace_dirs ?? []);
-    const activeVersion = version ?? recent.preferredVersion ?? "v2";
-    let targetDir = project_dir ? path.resolve(project_dir) : void 0;
-    if (!targetDir && recent.lastProjectDir && await isBookProjectDir(recent.lastProjectDir)) {
+    const isFreshEmpty = Boolean(recent.freshStart && !project_dir);
+    const discovered = isFreshEmpty ? [] : await scanProjects(workspace_dirs ?? []);
+    let activeVersion = version ?? recent.preferredVersion ?? "v2";
+    let targetDir = project_dir ? path6.resolve(project_dir) : void 0;
+    if (!isFreshEmpty && !targetDir && recent.lastProjectDir && await isBookProjectDir(recent.lastProjectDir)) {
       targetDir = recent.lastProjectDir;
     }
-    if (!targetDir && discovered.length > 0) {
+    if (!isFreshEmpty && !targetDir && discovered.length > 0) {
       targetDir = discovered[0].path;
     }
     let overview = null;
@@ -839,6 +1576,9 @@ registerAppTool(
     if (targetDir) {
       try {
         overview = await buildProjectOverview(targetDir);
+        if (!version && overview.lockedVersion) {
+          activeVersion = overview.lockedVersion;
+        }
         await saveRecentProject(targetDir, activeVersion);
       } catch (err) {
         loadError = err instanceof Error ? err.message : String(err);
@@ -878,6 +1618,45 @@ server.registerTool(
       ],
       structuredContent: {
         projects
+      }
+    };
+  }
+);
+server.registerTool(
+  "set_preferred_version",
+  {
+    title: "\u4FDD\u5B58\u504F\u597D\u521B\u4F5C\u7248\u672C",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u6301\u4E45\u5316\u7528\u6237\u5207\u6362\u7684 V1/V2 \u6280\u80FD\u7248\u672C\u504F\u597D",
+    inputSchema: {
+      version: z.enum(["v1", "v2"])
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ version }) => {
+    await savePreferredVersion(version);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u5C06\u504F\u597D\u7248\u672C\u5207\u6362\u4E3A ${version.toUpperCase()}` }],
+      structuredContent: { preferredVersion: version }
+    };
+  }
+);
+server.registerTool(
+  "reset_studio_state",
+  {
+    title: "\u4E00\u952E\u521D\u59CB\u5316\u5DE5\u4F5C\u53F0\u72B6\u6001",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u6E05\u7A7A\u5DE5\u4F5C\u53F0\u5386\u53F2\u8BB0\u5F55\u3001\u4E34\u65F6\u7F13\u5B58\u4E0E\u5F53\u524D\u52A0\u8F7D\u72B6\u6001\uFF0C\u6062\u590D\u5168\u65B0\u521D\u59CB\u72B6\u6001\uFF08\u4E0D\u5220\u9664\u78C1\u76D8\u4E66\u7C4D\u6587\u4EF6\u5939\uFF09",
+    inputSchema: {},
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async () => {
+    await resetStudioPersistedState();
+    return {
+      content: [{ type: "text", text: "\u5DF2\u4E00\u952E\u521D\u59CB\u5316\u5DE5\u4F5C\u53F0\uFF0C\u6E05\u7A7A\u5386\u53F2\u8BB0\u5F55\u4E0E\u4E34\u65F6\u7F13\u5B58\uFF0C\u5F53\u524D\u5904\u4E8E\u5168\u65B0\u521D\u59CB\u72B6\u6001\u3002" }],
+      structuredContent: {
+        reset: true,
+        preferredVersion: "v2",
+        discoveredProjects: [],
+        activeProject: null
       }
     };
   }
@@ -991,10 +1770,10 @@ server.registerTool(
       html_preset: z.enum(["song", "magazine", "business", "warm"]).optional(),
       page_size: z.enum(["a4", "b5", "16k"]).optional(),
       cover: z.string().optional(),
-      cover_art: z.string().optional(),
-      cover_accent: z.string().optional(),
-      selling_points: z.string().optional(),
-      cover_layout: z.enum(["editorial", "fullbleed"]).optional(),
+      flyleaf_image: z.string().optional(),
+      flyleaf_image_base64: z.string().optional(),
+      flyleaf_image_name: z.string().optional(),
+      flyleaf_caption: z.string().optional(),
       strip_cites: z.boolean().optional(),
       regen_pdf_md: z.boolean().optional()
     },
@@ -1017,10 +1796,10 @@ server.registerTool(
       htmlPreset: args.html_preset,
       pageSize: args.page_size,
       cover: args.cover,
-      coverArt: args.cover_art,
-      coverAccent: args.cover_accent,
-      sellingPoints: args.selling_points,
-      coverLayout: args.cover_layout,
+      flyleafImage: args.flyleaf_image,
+      flyleafImageBase64: args.flyleaf_image_base64,
+      flyleafImageName: args.flyleaf_image_name,
+      flyleafCaption: args.flyleaf_caption,
       stripCites: args.strip_cites,
       regenPdfMd: args.regen_pdf_md
     });
@@ -1038,108 +1817,6 @@ server.registerTool(
     };
   }
 );
-function assertInsideProject(projectDir, targetPath) {
-  const root = path.resolve(projectDir);
-  const resolvedTarget = path.isAbsolute(targetPath) ? path.resolve(targetPath) : path.resolve(root, targetPath);
-  const rel = path.relative(root, resolvedTarget);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new Error(`\u62D2\u7EDD\u8BBF\u95EE\u9879\u76EE\u76EE\u5F55\u4E4B\u5916\u7684\u8DEF\u5F84: ${targetPath}`);
-  }
-  return resolvedTarget;
-}
-async function generateThumbnailsBatch(imagePaths, maxSide) {
-  if (imagePaths.length === 0) return {};
-  const pyCode = [
-    "import base64, io, json, os, sys",
-    "from PIL import Image",
-    "payload = json.loads(sys.stdin.read())",
-    'max_side = int(payload["max_side"])',
-    "out = {}",
-    'for p in payload["paths"]:',
-    "    try:",
-    "        with Image.open(p) as im:",
-    "            w, h = im.size",
-    '            fmt = "PNG" if p.lower().endswith(".png") and im.mode in ("RGBA", "LA") else "JPEG"',
-    '            if fmt == "JPEG" and im.mode != "RGB":',
-    '                im = im.convert("RGB")',
-    "            im.thumbnail((max_side, max_side))",
-    "            buf = io.BytesIO()",
-    '            if fmt == "JPEG":',
-    '                im.save(buf, format="JPEG", quality=78, optimize=True)',
-    '                mime = "image/jpeg"',
-    "            else:",
-    '                im.save(buf, format="PNG", optimize=True)',
-    '                mime = "image/png"',
-    '            b64 = base64.b64encode(buf.getvalue()).decode("ascii")',
-    '            out[p] = {"width": w, "height": h, "dataUrl": f"data:{mime};base64,{b64}"}',
-    "    except Exception as e:",
-    '        out[p] = {"error": str(e)}',
-    "print(json.dumps(out, ensure_ascii=False))"
-  ].join("\n");
-  const res = await new Promise((resolve) => {
-    const child = spawn("python", ["-c", pyCode], {
-      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
-      windowsHide: true
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (c) => {
-      stdout += c.toString("utf8");
-    });
-    child.stderr.on("data", (c) => {
-      stderr += c.toString("utf8");
-    });
-    child.on("error", (err) => resolve({ code: 1, stdout: "", stderr: String(err) }));
-    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
-    child.stdin.write(JSON.stringify({ paths: imagePaths, max_side: maxSide }));
-    child.stdin.end();
-  });
-  if (res.code === 0 && res.stdout.trim()) {
-    try {
-      return JSON.parse(res.stdout);
-    } catch {
-      return {};
-    }
-  }
-  return {};
-}
-async function listDirInfo(targetDir) {
-  const drives = [];
-  if (process.platform === "win32") {
-    for (const letter of "CDEFGHIJKL".split("")) {
-      const dp = `${letter}:\\`;
-      if (await isDir(dp)) drives.push(dp);
-    }
-  } else {
-    drives.push("/");
-  }
-  const fallback = process.cwd();
-  const current = targetDir?.trim() ? path.resolve(targetDir.trim()) : fallback;
-  const validCurrent = await isDir(current) ? current : fallback;
-  const parent = path.dirname(validCurrent);
-  const parentDir = parent !== validCurrent ? parent : null;
-  const subdirs = [];
-  try {
-    const entries = await fs.readdir(validCurrent, { withFileTypes: true });
-    for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))) {
-      if (!ent.isDirectory()) continue;
-      if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "$RECYCLE.BIN" || ent.name === "System Volume Information") continue;
-      const full = path.join(validCurrent, ent.name);
-      subdirs.push({
-        name: ent.name,
-        path: full,
-        isBook: await isBookProjectDir(full)
-      });
-    }
-  } catch {
-  }
-  return {
-    currentDir: validCurrent,
-    parentDir,
-    drives,
-    subdirs: subdirs.slice(0, 80)
-  };
-}
 server.registerTool(
   "browse_dirs",
   {
@@ -1174,12 +1851,12 @@ server.registerTool(
     if (!cleanName || /[\\/:*?"<>|]/.test(cleanName) || cleanName === "." || cleanName === "..") {
       throw new Error(`\u6587\u4EF6\u5939\u540D\u79F0\u4E0D\u5408\u6CD5: ${folder_name}`);
     }
-    const parentResolved = path.resolve(parent_dir);
+    const parentResolved = path6.resolve(parent_dir);
     if (!await isDir(parentResolved)) {
       throw new Error(`\u7236\u76EE\u5F55\u4E0D\u5B58\u5728: ${parentResolved}`);
     }
-    const targetPath = path.join(parentResolved, cleanName);
-    await fs.mkdir(targetPath, { recursive: true });
+    const targetPath = path6.join(parentResolved, cleanName);
+    await fs6.mkdir(targetPath, { recursive: true });
     const info = await listDirInfo(targetPath);
     return {
       content: [{ type: "text", text: `\u5DF2\u65B0\u5EFA\u6587\u4EF6\u5939 ${targetPath}` }],
@@ -1199,24 +1876,42 @@ server.registerTool(
       project_dir: z.string().min(1),
       version: z.enum(["v1", "v2"]).default("v2"),
       brief: z.string().min(1),
-      title: z.string().optional()
+      title: z.string().optional(),
+      author: z.string().optional(),
+      flyleaf_image_path: z.string().optional(),
+      flyleaf_image_base64: z.string().optional(),
+      flyleaf_image_name: z.string().optional(),
+      flyleaf_caption: z.string().optional()
     },
     _meta: { ui: { visibility: ["app"] } }
   },
   async (args) => {
-    const resolved = path.resolve(args.project_dir);
-    if (await exists(path.join(resolved, "STATUS.md")) || await exists(path.join(resolved, "drafts"))) {
+    const resolved = path6.resolve(args.project_dir);
+    if (await exists(path6.join(resolved, "STATUS.md")) || await exists(path6.join(resolved, "drafts"))) {
       throw new Error(`\u76EE\u6807\u76EE\u5F55\u5DF2\u5305\u542B\u4E66\u7C4D\u9879\u76EE\u6587\u4EF6\uFF08STATUS.md \u6216 drafts/\uFF09\uFF0C\u8BF7\u6362\u4E00\u4E2A\u76EE\u5F55\u540D\uFF1A${resolved}`);
     }
-    await fs.mkdir(path.join(resolved, "drafts", "figs"), { recursive: true });
-    await fs.mkdir(path.join(resolved, "briefs"), { recursive: true });
+    await fs6.mkdir(path6.join(resolved, "drafts", "figs"), { recursive: true });
+    await fs6.mkdir(path6.join(resolved, "briefs"), { recursive: true });
     const briefClean = args.brief.trim();
-    const inferredTitle = args.title?.trim() || briefClean.split(/[。！？\n]/)[0].trim().slice(0, 24) || path.basename(resolved);
+    const authorClean = (args.author || "").trim();
+    const flyleafCaptionClean = (args.flyleaf_caption || "").trim();
+    const flyleafSavedPath = await resolveOrSaveFlyleafImage(resolved, {
+      imagePath: args.flyleaf_image_path,
+      imageBase64: args.flyleaf_image_base64,
+      imageName: args.flyleaf_image_name
+    });
+    const flyleafRel = flyleafSavedPath ? path6.relative(resolved, flyleafSavedPath).replace(/\\/g, "/") : "";
+    const inferredTitle = args.title?.trim() || briefClean.split(/[。！？\n]/)[0].trim().slice(0, 24) || path6.basename(resolved);
     const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-    const statusMd = [
+    const statusLines = [
       `# \u9879\u76EE\u72B6\u6001\uFF08STATUS.md\uFF09`,
       ``,
-      `- \u9879\u76EE\uFF1A${inferredTitle}`,
+      `- \u9879\u76EE\uFF1A${inferredTitle}`
+    ];
+    if (authorClean) {
+      statusLines.push(`- \u4F5C\u8005\uFF1A${authorClean}`);
+    }
+    statusLines.push(
       `- \u5F53\u524D\u9636\u6BB5\uFF1AStage 0 \u9009\u9898\u7ACB\u9879\uFF08${args.version.toUpperCase()}\uFF09`,
       `- \u6700\u540E\u66F4\u65B0\uFF1A${today} \u5728\u521B\u4F5C\u5DE5\u574A\u521D\u59CB\u5316\u9879\u76EE\u9AA8\u67B6`,
       `- \u5DF2\u5B8C\u6210\u7AE0\u8282\uFF1A\u6682\u65E0`,
@@ -1226,23 +1921,39 @@ server.registerTool(
       `- \u4E0B\u4E00\u6B65\uFF1A\u6839\u636E\u7528\u6237\u6838\u5FC3\u8BBE\u5B9A\u5B8C\u6210\u8BFB\u8005\u753B\u50CF\u3001\u9009\u9898\u4E09\u95EE\u81EA\u68C0\u30013\u20135 \u672C\u5BF9\u6807\u4E66\u62C6\u89E3\u5E76\u8F93\u51FA topic-brief.md`,
       `- \u5907\u6CE8\uFF1A\u7248\u672C\u9501\u5B9A ${args.version.toUpperCase()}`,
       ``
-    ].join("\n");
-    const topicMd = [
+    );
+    const statusMd = statusLines.join("\n");
+    const topicLines = [
       `# \u9009\u9898\u7ACB\u9879\u539F\u59CB\u8BBE\u5B9A\uFF08Stage 0\uFF09`,
       ``,
       `- \u9009\u5B9A\u7248\u672C\uFF1A${args.version.toUpperCase()}`,
       `- \u6682\u5B9A\u4E3B\u9898\uFF1A${inferredTitle}`,
+      `- \u4F5C\u8005\u7F72\u540D\uFF1A${authorClean || "\u5F85\u5B9A"}`
+    ];
+    if (flyleafRel) {
+      topicLines.push(`- \u6249\u9875\u5F15\u5BFC\u56FE\u7247\uFF1A${flyleafRel}`);
+      if (flyleafCaptionClean) {
+        topicLines.push(`- \u6249\u9875\u5F15\u5BFC\u6587\u6848\uFF1A${flyleafCaptionClean.replace(/\r?\n/g, " | ")}`);
+      }
+    }
+    topicLines.push(
       `- \u7528\u6237\u539F\u59CB\u9700\u6C42\u4E0E\u6838\u5FC3\u8BBE\u5B9A\uFF1A`,
       ``,
       briefClean,
       ``
-    ].join("\n");
-    await fs.writeFile(path.join(resolved, "STATUS.md"), statusMd, "utf8");
-    await fs.writeFile(path.join(resolved, "topic-brief.md"), topicMd, "utf8");
-    await fs.writeFile(path.join(resolved, "sources.txt"), "# \u6765\u6E90\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1AS001 | \u4E8B\u5B9E\u9648\u8FF0 | \u6765\u6E90 | \u5DF2\u6838\u5B9E/\u5F85\u6838\u5B9E/\u65E0\u6CD5\u6838\u5B9E\uFF09\n", "utf8");
-    await fs.writeFile(path.join(resolved, "roster.txt"), "# \u4EBA\u7269/\u6848\u4F8B\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1A\u540D\u5B57 | \u9996\u6B21\u51FA\u73B0\u7AE0\u8282 | \u8131\u654F\u72B6\u6001 | \u5907\u6CE8\uFF09\n", "utf8");
-    await fs.writeFile(path.join(resolved, "terms.txt"), "# \u672F\u8BED\u53E3\u5F84\u8868\uFF08\u683C\u5F0F\uFF1A\u6807\u51C6\u8BCD=\u522B\u540D1,\u522B\u540D2\uFF09\n", "utf8");
-    await fs.writeFile(path.join(resolved, "banned.txt"), "# \u7981\u7528\u8BCD\u8868\uFF08\u6BCF\u884C\u4E00\u4E2A\uFF0Cre: \u5F00\u5934\u4E3A\u6B63\u5219\uFF09\n", "utf8");
+    );
+    const topicMd = topicLines.join("\n");
+    await fs6.writeFile(path6.join(resolved, "STATUS.md"), statusMd, "utf8");
+    await fs6.writeFile(path6.join(resolved, "topic-brief.md"), topicMd, "utf8");
+    await saveBookMeta(resolved, {
+      author: authorClean,
+      flyleafImage: flyleafSavedPath,
+      flyleafCaption: flyleafCaptionClean
+    });
+    await fs6.writeFile(path6.join(resolved, "sources.txt"), "# \u6765\u6E90\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1AS001 | \u4E8B\u5B9E\u9648\u8FF0 | \u6765\u6E90 | \u5DF2\u6838\u5B9E/\u5F85\u6838\u5B9E/\u65E0\u6CD5\u6838\u5B9E\uFF09\n", "utf8");
+    await fs6.writeFile(path6.join(resolved, "roster.txt"), "# \u4EBA\u7269/\u6848\u4F8B\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1A\u540D\u5B57 | \u9996\u6B21\u51FA\u73B0\u7AE0\u8282 | \u8131\u654F\u72B6\u6001 | \u5907\u6CE8\uFF09\n", "utf8");
+    await fs6.writeFile(path6.join(resolved, "terms.txt"), "# \u672F\u8BED\u53E3\u5F84\u8868\uFF08\u683C\u5F0F\uFF1A\u6807\u51C6\u8BCD=\u522B\u540D1,\u522B\u540D2\uFF09\n", "utf8");
+    await fs6.writeFile(path6.join(resolved, "banned.txt"), "# \u7981\u7528\u8BCD\u8868\uFF08\u6BCF\u884C\u4E00\u4E2A\uFF0Cre: \u5F00\u5934\u4E3A\u6B63\u5219\uFF09\n", "utf8");
     await saveRecentProject(resolved, args.version);
     const overview = await buildProjectOverview(resolved);
     return {
@@ -1263,22 +1974,22 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, file_path }) => {
-    const resolvedRoot = path.resolve(project_dir);
+    const resolvedRoot = path6.resolve(project_dir);
     const target = assertInsideProject(resolvedRoot, file_path);
     const fileExists = await exists(target);
     let content = "";
     if (fileExists) {
-      const st = await fs.stat(target);
+      const st = await fs6.stat(target);
       if (st.size > 1024 * 1024) {
         throw new Error(`\u6587\u4EF6\u8D85\u8FC7 1 MB\uFF0C\u8BF7\u5728\u5916\u90E8\u7F16\u8F91\u5668\u4E2D\u6253\u5F00\uFF1A${target}`);
       }
-      content = await fs.readFile(target, "utf8");
+      content = await fs6.readFile(target, "utf8");
     }
     return {
-      content: [{ type: "text", text: `\u5DF2\u8BFB\u53D6 ${path.relative(resolvedRoot, target)}` }],
+      content: [{ type: "text", text: `\u5DF2\u8BFB\u53D6 ${path6.relative(resolvedRoot, target)}` }],
       structuredContent: {
         filePath: target,
-        relPath: path.relative(resolvedRoot, target).replace(/\\/g, "/"),
+        relPath: path6.relative(resolvedRoot, target).replace(/\\/g, "/"),
         exists: fileExists,
         content
       }
@@ -1298,16 +2009,16 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, file_path, content }) => {
-    const resolvedRoot = path.resolve(project_dir);
+    const resolvedRoot = path6.resolve(project_dir);
     const target = assertInsideProject(resolvedRoot, file_path);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, content, "utf8");
+    await fs6.mkdir(path6.dirname(target), { recursive: true });
+    await fs6.writeFile(target, content, "utf8");
     return {
-      content: [{ type: "text", text: `\u5DF2\u4FDD\u5B58 ${path.relative(resolvedRoot, target)}` }],
+      content: [{ type: "text", text: `\u5DF2\u4FDD\u5B58 ${path6.relative(resolvedRoot, target)}` }],
       structuredContent: {
         saved: true,
         filePath: target,
-        relPath: path.relative(resolvedRoot, target).replace(/\\/g, "/")
+        relPath: path6.relative(resolvedRoot, target).replace(/\\/g, "/")
       }
     };
   }
@@ -1330,12 +2041,12 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, kind, action, line_no, col1, col2, col3, col4 }) => {
-    const resolved = path.resolve(project_dir);
+    const resolved = path6.resolve(project_dir);
     const fileName = kind === "sources" ? "sources.txt" : "roster.txt";
-    const target = path.join(resolved, fileName);
+    const target = path6.join(resolved, fileName);
     let raw = "";
     if (await exists(target)) {
-      raw = await fs.readFile(target, "utf8");
+      raw = await fs6.readFile(target, "utf8");
     } else {
       raw = kind === "sources" ? "# \u6765\u6E90\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1AS001 | \u4E8B\u5B9E\u9648\u8FF0 | \u6765\u6E90 | \u5DF2\u6838\u5B9E/\u5F85\u6838\u5B9E/\u65E0\u6CD5\u6838\u5B9E\uFF09\n" : "# \u4EBA\u7269/\u6848\u4F8B\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1A\u540D\u5B57 | \u9996\u6B21\u51FA\u73B0\u7AE0\u8282 | \u8131\u654F\u72B6\u6001 | \u5907\u6CE8\uFF09\n";
     }
@@ -1361,7 +2072,7 @@ server.registerTool(
       while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
       lines.push(newLine, "");
     }
-    await fs.writeFile(target, lines.join("\n"), "utf8");
+    await fs6.writeFile(target, lines.join("\n"), "utf8");
     const registries = await getProjectRegistries(resolved);
     return {
       content: [{ type: "text", text: `\u5DF2\u66F4\u65B0 ${fileName}` }],
@@ -1370,27 +2081,287 @@ server.registerTool(
   }
 );
 server.registerTool(
+  "update_wordlist_entry",
+  {
+    title: "\u7F16\u8F91\u9879\u76EE\u8BCD\u8868\u6761\u76EE",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u5B89\u5168\u589E\u5220\u6539 terms.txt / banned.txt / required.txt \u6761\u76EE\u5E76\u4FDD\u7559\u6CE8\u91CA\u884C",
+    inputSchema: {
+      project_dir: z.string(),
+      kind: z.enum(["terms", "banned", "required"]),
+      action: z.enum(["add", "update", "delete"]),
+      line_no: z.number().optional(),
+      col1: z.string().optional(),
+      col2: z.string().optional(),
+      is_regex: z.boolean().optional()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, kind, action, line_no, col1, col2, is_regex }) => {
+    const resolved = path6.resolve(project_dir);
+    const fileMap = {
+      terms: { file: "terms.txt", header: "# \u672F\u8BED\u53E3\u5F84\u8868\uFF08\u683C\u5F0F\uFF1A\u6807\u51C6\u8BCD=\u522B\u540D1,\u522B\u540D2\uFF09\n" },
+      banned: { file: "banned.txt", header: "# \u7981\u7528\u8BCD\u8868\uFF08\u6BCF\u884C\u4E00\u4E2A\uFF0Cre: \u5F00\u5934\u4E3A\u6B63\u5219\uFF09\n" },
+      required: { file: "required.txt", header: "# \u5FC5\u5907\u5185\u5BB9\u8868\uFF08\u683C\u5F0F\uFF1A\u89E6\u53D1 | \u5FC5\u59071,\u5FC5\u59072\uFF1B\u89E6\u53D1\u53EF\u7528 re: \u5F00\u5934\u6B63\u5219\uFF09\n" }
+    };
+    const meta = fileMap[kind];
+    const target = path6.join(resolved, meta.file);
+    let raw = await exists(target) ? await fs6.readFile(target, "utf8") : meta.header;
+    const lines = raw.split(/\r?\n/);
+    const validatePythonRegex = async (pat) => {
+      const pyCmd = await resolvePythonCommand();
+      const res = await new Promise((resolve) => {
+        const child = spawn4(pyCmd, ["-c", "import re, sys; re.compile(sys.argv[1])", pat], { windowsHide: true });
+        let stderr = "";
+        child.stderr.on("data", (c) => {
+          stderr += c.toString("utf8");
+        });
+        child.on("error", () => resolve({ code: 0, stderr: "" }));
+        child.on("close", (code) => resolve({ code: code ?? 1, stderr }));
+      });
+      if (res.code !== 0) {
+        throw new Error(`\u6B63\u5219\u8868\u8FBE\u5F0F\u8BED\u6CD5\u6709\u8BEF\uFF1A${res.stderr.trim().split("\n").pop() || pat}`);
+      }
+    };
+    const cleanSingle = (s) => (s || "").replace(/\r?\n/g, " ").trim();
+    if (action === "delete") {
+      if (!line_no || line_no < 1 || line_no > lines.length) {
+        throw new Error(`\u65E0\u6548\u884C\u53F7: ${line_no}`);
+      }
+      lines.splice(line_no - 1, 1);
+    } else {
+      let c1 = cleanSingle(col1);
+      const c2 = cleanSingle(col2);
+      if (!c1) throw new Error("\u4E3B\u8BCD\u6761\u4E0D\u80FD\u4E3A\u7A7A");
+      let formattedLine = "";
+      if (kind === "terms") {
+        const std = c1.replace(/=/g, " ").trim();
+        const aliases = c2.replace(/，/g, ",").replace(/=/g, " ").trim();
+        if (action === "add") {
+          const dupIdx = lines.findIndex((l) => {
+            const t = l.trim();
+            if (!t || t.startsWith("#")) return false;
+            const eq = t.indexOf("=");
+            const curStd = (eq >= 0 ? t.slice(0, eq) : t).trim();
+            return curStd.toLowerCase() === std.toLowerCase();
+          });
+          if (dupIdx >= 0) {
+            if (aliases) {
+              const existing = lines[dupIdx].trim();
+              const eq = existing.indexOf("=");
+              const oldAliases = eq >= 0 ? existing.slice(eq + 1).split(",").map((s) => s.trim()).filter(Boolean) : [];
+              const addAliases = aliases.split(",").map((s) => s.trim()).filter(Boolean);
+              const merged = Array.from(/* @__PURE__ */ new Set([...oldAliases, ...addAliases])).join(",");
+              lines[dupIdx] = `${std}=${merged}`;
+              await fs6.writeFile(target, lines.join("\n"), "utf8");
+            }
+            const registries2 = await getProjectRegistries(resolved);
+            return {
+              content: [{ type: "text", text: `\u672F\u8BED\u300C${std}\u300D\u5DF2\u5728 ${meta.file} \u4E2D\uFF08\u5DF2\u81EA\u52A8\u53BB\u91CD/\u5408\u5E76\uFF09` }],
+              structuredContent: { registries: registries2 }
+            };
+          }
+        }
+        formattedLine = aliases ? `${std}=${aliases}` : std;
+      } else if (kind === "banned") {
+        const useRe = Boolean(is_regex || c1.startsWith("re:"));
+        const pat = c1.startsWith("re:") ? c1.slice(3).trim() : c1;
+        if (useRe) await validatePythonRegex(pat);
+        formattedLine = useRe ? `re:${pat}` : pat;
+      } else {
+        const useRe = Boolean(is_regex || c1.startsWith("re:"));
+        const trig = (c1.startsWith("re:") ? c1.slice(3) : c1).replace(/\|/g, "\uFF5C").trim();
+        if (useRe) await validatePythonRegex(trig);
+        const reqItems = c2.replace(/，/g, ",").replace(/\|/g, "\uFF5C").trim();
+        if (!reqItems) throw new Error("\u8BF7\u586B\u5199\u5FC5\u5907\u5185\u5BB9\u6761\u76EE");
+        formattedLine = `${useRe ? `re:${trig}` : trig} | ${reqItems}`;
+      }
+      if (action === "update") {
+        if (!line_no || line_no < 1 || line_no > lines.length) {
+          throw new Error(`\u65E0\u6548\u884C\u53F7: ${line_no}`);
+        }
+        lines[line_no - 1] = formattedLine;
+      } else {
+        while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+        lines.push(formattedLine, "");
+      }
+    }
+    await fs6.writeFile(target, lines.join("\n"), "utf8");
+    const registries = await getProjectRegistries(resolved);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u66F4\u65B0 ${meta.file}` }],
+      structuredContent: { registries }
+    };
+  }
+);
+server.registerTool(
+  "save_tone_snapshot",
+  {
+    title: "\u4FDD\u5B58 V2 \u53BB AI \u5473\u7ED3\u6784\u5FEB\u7167",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u5C06\u5F53\u524D check.py \u7ED3\u6784\u62A5\u544A\u4FDD\u5B58\u4E3A tone-before.json \u6216 tone-after.json \u7528\u4E8E\u524D\u540E\u5BF9\u6BD4\u56FE",
+    inputSchema: {
+      project_dir: z.string(),
+      kind: z.enum(["before", "after"]),
+      report: z.record(z.unknown())
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, kind, report }) => {
+    const resolved = path6.resolve(project_dir);
+    if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+    const fileName = kind === "before" ? "tone-before.json" : "tone-after.json";
+    await fs6.writeFile(path6.join(resolved, fileName), JSON.stringify(report, null, 2), "utf8");
+    const overview = await buildProjectOverview(resolved);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u4FDD\u5B58 ${fileName}` }],
+      structuredContent: {
+        savedFile: fileName,
+        toneSnapshots: overview.toneSnapshots
+      }
+    };
+  }
+);
+server.registerTool(
+  "check_environment",
+  {
+    title: "\u68C0\u6D4B Stage 6 \u8FD0\u884C\u73AF\u5883\u4F9D\u8D56",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u68C0\u67E5 Python\u3001python-docx\u3001Pillow\u3001reportlab\u3001pypdf \u4E0E book-pdf-style \u662F\u5426\u5C31\u7EEA",
+    inputSchema: {
+      force: z.boolean().optional()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ force }) => {
+    const envStatus = await checkRuntimeEnvironment(Boolean(force));
+    return {
+      content: [
+        {
+          type: "text",
+          text: envStatus.allReady ? `\u8FD0\u884C\u73AF\u5883\u5C31\u7EEA (${envStatus.pythonCmd} ${envStatus.pythonVersion})` : `\u7F3A\u5931\u4F9D\u8D56\uFF1A${envStatus.missingPackages.join(", ") || "book-pdf-style"}`
+        }
+      ],
+      structuredContent: { envStatus }
+    };
+  }
+);
+server.registerTool(
+  "generate_delivery_note",
+  {
+    title: "\u751F\u6210\u6216\u66F4\u65B0\u300A\u4EA4\u4ED8\u8BF4\u660E.md\u300B",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u91C7\u96C6\u771F\u5B9E\u5B57\u6570\u3001\u7AE0\u8282\u7EDF\u8BA1\u3001\u4EA4\u4ED8\u7269\u8DEF\u5F84\u3001HTML \u89C6\u89C9\u589E\u5F3A\u914D\u7F6E\u4E0E\u6B8B\u7559\u5F85\u6838\u5B9E\u9879\u751F\u6210\u4EA4\u4ED8\u8BF4\u660E",
+    inputSchema: {
+      project_dir: z.string(),
+      title: z.string().optional(),
+      author: z.string().optional(),
+      slug: z.string().optional(),
+      version_label: z.string().optional()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, title, author, slug, version_label }) => {
+    const resolved = path6.resolve(project_dir);
+    if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+    const overview = await buildProjectOverview(resolved);
+    const reg = await getProjectRegistries(resolved);
+    const bookMeta = await loadBookMeta(resolved);
+    const finalTitle = (title || reg.defaults.title || overview.projectName).replace(/^[《「]|[》」]$/g, "").trim();
+    const finalAuthor = (author || reg.defaults.author || "\u533F\u540D\u4F5C\u8005").trim();
+    const finalSlug = (slug || reg.defaults.slug || path6.basename(resolved)).trim();
+    const verLabel = (version_label || "v1.0").trim();
+    const charList = overview.chapters.map((c) => c.chars);
+    const minChars = charList.length > 0 ? Math.min(...charList) : 0;
+    const maxChars = charList.length > 0 ? Math.max(...charList) : 0;
+    const todoDetails = [];
+    let partCount = 0;
+    const draftsDir = path6.join(resolved, "drafts");
+    if (await isDir(draftsDir)) {
+      const files = (await fs6.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
+      for (const f of files) {
+        const txt = await fs6.readFile(path6.join(draftsDir, f), "utf8").catch(() => "");
+        const firstLine = txt.split(/\r?\n/).find((l) => l.trim()) || "";
+        if (/^#*\s*第[一二三四五六七八九十0-9]+编/.test(firstLine.trim())) partCount++;
+        const lines = txt.split(/\r?\n/);
+        lines.forEach((ln, idx) => {
+          if (ln.includes("[\u5F85\u6838\u5B9E]") && todoDetails.length < 20) {
+            todoDetails.push(`${f}:${idx + 1} ${ln.trim().slice(0, 60)}`);
+          }
+        });
+      }
+    }
+    const fmtSize = (b) => {
+      if (b === void 0) return "";
+      if (b < 1024) return `${b} B`;
+      if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+      return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+    };
+    const delivParts = overview.deliverables.filter((d) => d.exists && d.kind !== "pdf_md").map((d) => `${d.label}\uFF08\`${d.fileName}\`\uFF0C${fmtSize(d.sizeBytes)}\uFF09`);
+    const htmlInfo = overview.deliverables.find((d) => d.kind === "html");
+    const htmlTitleSlug = slug || "book-" + crypto.createHash("md5").update(finalTitle, "utf8").digest("hex").slice(0, 8);
+    const storageKey = `ebook-${htmlTitleSlug}-v1`;
+    const hasFlyleaf = Boolean(reg.defaults.flyleafImage || bookMeta.flyleafImage);
+    const notePath = path6.join(resolved, "\u4EA4\u4ED8\u8BF4\u660E.md");
+    const prevFields = {};
+    if (await exists(notePath)) {
+      const oldRaw = await fs6.readFile(notePath, "utf8");
+      for (const line of oldRaw.split(/\r?\n/)) {
+        const m = line.match(/^[-*]\s*(出版配套包|审稿结论|变更日志|建议)[：:]\s*(.+)$/);
+        if (m && m[2].trim()) prevFields[m[1]] = m[2].trim();
+      }
+    }
+    const blurbMatch = (await fs6.readdir(resolved).catch(() => [])).find((f) => /简介|blurb/i.test(f));
+    const reviewMatch = (await fs6.readdir(resolved).catch(() => [])).find((f) => /审稿报告|review/i.test(f));
+    const noteContent = [
+      `# \u4EA4\u4ED8\u8BF4\u660E`,
+      ``,
+      `- \u4E66\u540D\uFF1A\u300A${finalTitle}\u300B`,
+      `- \u4F5C\u8005\u7F72\u540D\uFF1A${finalAuthor}`,
+      `- \u7248\u672C\u53F7\uFF1A${verLabel}`,
+      `- \u603B\u5B57\u6570\uFF1A${overview.stats.totalChars.toLocaleString("zh-CN")} \u5B57 / \u7AE0\u8282\u6570\uFF1A${overview.stats.chapterCount} \u7BC7 / \u5355\u7AE0\u5B57\u6570\u533A\u95F4\uFF1A${minChars.toLocaleString("zh-CN")}\u2013${maxChars.toLocaleString("zh-CN")} \u5B57`,
+      `- \u4EA4\u4ED8\u6587\u4EF6\uFF1A${delivParts.length > 0 ? delivParts.join("\u3001") + " + \u672C\u8BF4\u660E\uFF08`\u4EA4\u4ED8\u8BF4\u660E.md`\uFF09" : "\u5C1A\u672A\u68C0\u6D4B\u5230\u5DF2\u6784\u5EFA\u4EA4\u4ED8\u4EA7\u7269\uFF0C\u8BF7\u5148\u5728 Stage 6 \u6784\u5EFA\u540E\u5237\u65B0"}`,
+      `- \u51FA\u7248\u914D\u5957\u5305\uFF1A${prevFields["\u51FA\u7248\u914D\u5957\u5305"] || (blurbMatch ? `\u5DF2\u9644 \`${blurbMatch}\`` : "\u5F85\u8865\u5145\uFF08\u53EF\u5728 Stage 6 \u8865\u5168\u5185\u5BB9\u7B80\u4ECB/\u4F5C\u8005\u7B80\u4ECB\uFF09")}`,
+      `- \u5BA1\u7A3F\u62A5\u544A\uFF1A${reviewMatch ? `\`${reviewMatch}\`` : "\u5F85\u8865\u5145"}`,
+      `- \u7F16\u8F91\u6807\u8BB0\u5DF2\u6E05\u9664\uFF1A\u7EC8\u7A3F DOCX / PDF / EPUB / HTML \u5747\u5E94\u4EE5 \`--strip-cites\` \u6784\u5EFA\uFF0C\u786E\u4FDD\u6B63\u6587\u65E0 \`\u3010S001\u3011\`/\`\u3010S-new-N\u3011\` \u6B8B\u7559\u3002`,
+      `- \u5BA1\u7A3F\u7ED3\u8BBA\uFF1A${prevFields["\u5BA1\u7A3F\u7ED3\u8BBA"] || `\u5F53\u524D\u5171 ${overview.stats.chapterCount} \u7BC7\u521D\u7A3F\uFF08${overview.stats.figCount} \u5F20\u914D\u56FE\u8D44\u6E90\uFF0C${overview.wordlists.sources.verified}/${overview.wordlists.sources.total} \u6761\u6765\u6E90\u5DF2\u6838\u5B9E\uFF09\uFF1B\u8BF7\u786E\u8BA4\u811A\u672C\u68C0\u67E5 ERROR \u5DF2\u6E05\u96F6\u4E14\u4EBA\u5DE5\u5341\u4E8C\u9879\u590D\u6838\u901A\u8FC7\u3002`}`,
+      `- \u5F85\u786E\u8BA4\u4E8B\u9879\uFF1A${todoDetails.length > 0 ? `\u5171 ${todoDetails.length} \u5904\u6B8B\u7559 [\u5F85\u6838\u5B9E]\uFF1A` + todoDetails.join("\uFF1B") : "\u65E0\uFF08\u5168\u6587\u672A\u68C0\u6D4B\u5230 [\u5F85\u6838\u5B9E] \u6807\u8BB0\uFF09"}`,
+      `- \u53D8\u66F4\u65E5\u5FD7\uFF1A${prevFields["\u53D8\u66F4\u65E5\u5FD7"] || `${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)} \u7531\u521B\u4F5C\u5DE5\u574A\u751F\u6210 ${verLabel} \u4EA4\u4ED8\u8BF4\u660E`}`,
+      `- \u5EFA\u8BAE\uFF1A${prevFields["\u5EFA\u8BAE"] || "\u6B63\u5F0F\u51FA\u7248\u6216\u5BF9\u5916\u53D1\u5E03\u524D\uFF0C\u5EFA\u8BAE\u7ED3\u5408\u5B9E\u9645\u9886\u57DF\u8FDB\u884C\u6700\u7EC8\u4EBA\u5DE5\u901A\u8BFB\u4E0E\u5408\u89C4\u590D\u6838\u3002"}`,
+      `- \u7CBE\u88C5 HTML \u7535\u5B50\u4E66\uFF1A${htmlInfo?.exists ? `\`${htmlInfo.fileName}\`\uFF08${fmtSize(htmlInfo.sizeBytes)}\uFF09` : "\u5C1A\u672A\u751F\u6210"}\uFF1B\u7AE0\u8282\u89E3\u6790\u7EDF\u8BA1\uFF1A${overview.stats.chapterCount} \u7BC7 / \u5206\u7F16 ${partCount} \u7F16 / ${overview.stats.totalChars.toLocaleString("zh-CN")} \u5B57\uFF1B\u4E13\u5C5E \`localStorage\` \u952E\uFF1A\`${storageKey}\`\uFF08\u6216\u4EE5 slug \`${finalSlug}\` \u4E3A\u51C6\uFF09\uFF1B\u6249\u9875\u5F15\u5BFC\u5F39\u7A97\uFF1A${hasFlyleaf ? "\u5DF2\u914D\u7F6E\u81EA\u5B9A\u4E49\u5F15\u5BFC\u56FE" : "\u672A\u914D\u7F6E\uFF08\u65E0\u5F00\u5C4F\u5F39\u7A97\uFF09"}\u3002`,
+      ``
+    ].join("\n");
+    await fs6.writeFile(notePath, noteContent, "utf8");
+    const nextOverview = await buildProjectOverview(resolved);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u751F\u6210\u5E76\u4FDD\u5B58\u300A\u4EA4\u4ED8\u8BF4\u660E.md\u300B` }],
+      structuredContent: {
+        notePath,
+        content: noteContent,
+        activeProject: nextOverview,
+        deliverables: nextOverview.deliverables
+      }
+    };
+  }
+);
+server.registerTool(
   "get_visual_assets",
   {
     title: "\u626B\u63CF\u5C01\u9762\u4E0E\u7AE0\u8282\u63D2\u56FE\u8D44\u4EA7",
-    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u626B\u63CF drafts/figs \u4E0E\u5C01\u9762\u56FE\u3001\u89E3\u6790\u7AE0\u56FE\u5F15\u7528\u5173\u7CFB\u4E0E\u53CC\u5C42\u5C01\u9762\u53C2\u6570",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u626B\u63CF drafts/figs \u4E0E\u5C01\u9762\u56FE\u3001\u89E3\u6790\u7AE0\u56FE\u5F15\u7528\u5173\u7CFB\u4E0E\u6210\u54C1\u5C01\u9762\u53C2\u6570",
     inputSchema: {
       project_dir: z.string()
     },
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir }) => {
-    const resolved = path.resolve(project_dir);
+    const resolved = path6.resolve(project_dir);
     if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
-    const draftsDir = path.join(resolved, "drafts");
-    const figsDir = path.join(draftsDir, "figs");
+    const draftsDir = path6.join(resolved, "drafts");
+    const figsDir = path6.join(draftsDir, "figs");
     const foundImages = [];
     if (await isDir(figsDir)) {
-      const files = (await fs.readdir(figsDir)).sort();
+      const files = (await fs6.readdir(figsDir)).sort();
       for (const f of files) {
         if (!/\.(png|jpe?g|webp|svg)$/i.test(f)) continue;
-        const fp = path.join(figsDir, f);
-        const st = await fs.stat(fp).catch(() => null);
+        const fp = path6.join(figsDir, f);
+        const st = await fs6.stat(fp).catch(() => null);
         if (!st || !st.isFile()) continue;
         foundImages.push({
           path: fp,
@@ -1402,11 +2373,11 @@ server.registerTool(
         });
       }
     }
-    const rootEntries = await fs.readdir(resolved).catch(() => []);
+    const rootEntries = await fs6.readdir(resolved).catch(() => []);
     for (const f of rootEntries.sort()) {
       if (!/\.(png|jpe?g|webp|svg)$/i.test(f)) continue;
-      const fp = path.join(resolved, f);
-      const st = await fs.stat(fp).catch(() => null);
+      const fp = path6.join(resolved, f);
+      const st = await fs6.stat(fp).catch(() => null);
       if (!st || !st.isFile()) continue;
       foundImages.push({
         path: fp,
@@ -1421,10 +2392,10 @@ server.registerTool(
     const usedByMap = /* @__PURE__ */ new Map();
     const missingRefs = [];
     if (await isDir(draftsDir)) {
-      const chFiles = (await fs.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort();
+      const chFiles = (await fs6.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
       for (const cf of chFiles) {
-        const fp = path.join(draftsDir, cf);
-        const content = await fs.readFile(fp, "utf8").catch(() => "");
+        const fp = path6.join(draftsDir, cf);
+        const content = await fs6.readFile(fp, "utf8").catch(() => "");
         const title = extractFirstHeading(content, cf.replace(/\.(md|txt)$/i, ""));
         const refs = [];
         const imgRe = /!\[(.*?)\]\((.*?)\)/g;
@@ -1432,7 +2403,7 @@ server.registerTool(
         while ((m = imgRe.exec(content)) !== null) {
           const alt = m[1].trim();
           const src = m[2].trim();
-          const absRef = path.isAbsolute(src) ? path.resolve(src) : path.resolve(draftsDir, src);
+          const absRef = path6.isAbsolute(src) ? path6.resolve(src) : path6.resolve(draftsDir, src);
           const ok = await exists(absRef);
           refs.push({ alt, src, exists: ok });
           if (ok) {
@@ -1447,7 +2418,7 @@ server.registerTool(
       }
     }
     const rasterPaths = foundImages.filter((i) => !i.name.toLowerCase().endsWith(".svg")).map((i) => i.path);
-    const thumbs = await generateThumbnailsBatch(rasterPaths, 240);
+    const thumbs = await generateThumbnailsBatch(rasterPaths, 420);
     const images = foundImages.map((img) => {
       const th = thumbs[img.path];
       return {
@@ -1455,13 +2426,14 @@ server.registerTool(
         width: th?.width,
         height: th?.height,
         thumbUrl: th?.dataUrl || null,
-        usedInChapters: usedByMap.get(path.resolve(img.path)) ?? []
+        usedInChapters: usedByMap.get(path6.resolve(img.path)) ?? []
       };
     });
-    const bookSourcePath = path.join(resolved, "book_source.md");
-    const frontMeta = await exists(bookSourcePath) ? parseBookSourceFrontMatter(await fs.readFile(bookSourcePath, "utf8")) : {};
-    const statusPath = path.join(resolved, "STATUS.md");
-    const statusParsed = await exists(statusPath) ? parseStatusMarkdown(await fs.readFile(statusPath, "utf8")) : {};
+    const bookSourcePath = path6.join(resolved, "book_source.md");
+    const frontMeta = await exists(bookSourcePath) ? parseBookSourceFrontMatter(await fs6.readFile(bookSourcePath, "utf8")) : {};
+    const statusPath = path6.join(resolved, "STATUS.md");
+    const statusParsed = await exists(statusPath) ? parseStatusMarkdown(await fs6.readFile(statusPath, "utf8")) : {};
+    const bookMeta = await loadBookMeta(resolved);
     return {
       content: [{ type: "text", text: `\u5DF2\u626B\u63CF\u89C6\u89C9\u8D44\u4EA7\uFF1A${images.length} \u5F20\u56FE\u7247\uFF0C${chapterCoverage.length} \u7AE0\u8282` }],
       structuredContent: {
@@ -1472,14 +2444,10 @@ server.registerTool(
           missingRefs,
           coverMeta: {
             hasBookSource: await exists(bookSourcePath),
-            title: (frontMeta.title || statusParsed.project || path.basename(resolved)).replace(/^[《「]|[》」]$/g, "").trim(),
+            title: (frontMeta.title || statusParsed.project || path6.basename(resolved)).replace(/^[《「]|[》」]$/g, "").trim(),
             subtitle: frontMeta.subtitle || "",
-            author: frontMeta.author || "",
-            cover: frontMeta.cover || "",
-            coverArt: frontMeta.cover_art || "",
-            coverAccent: frontMeta.cover_accent || "",
-            sellingPoints: frontMeta.selling_points || "",
-            coverLayout: frontMeta.cover_layout || "editorial"
+            author: frontMeta.author || statusParsed.author || bookMeta.author || "",
+            cover: frontMeta.cover || ""
           }
         }
       }
@@ -1500,9 +2468,9 @@ server.registerTool(
   async ({ project_dir, image_path }) => {
     const target = assertInsideProject(project_dir, image_path);
     if (!await exists(target)) throw new Error(`\u56FE\u7247\u4E0D\u5B58\u5728: ${target}`);
-    const st = await fs.stat(target);
+    const st = await fs6.stat(target);
     if (target.toLowerCase().endsWith(".svg")) {
-      const svgText = await fs.readFile(target, "utf8");
+      const svgText = await fs6.readFile(target, "utf8");
       const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svgText, "utf8").toString("base64")}`;
       return {
         content: [{ type: "text", text: "\u5DF2\u751F\u6210 SVG \u9884\u89C8" }],
@@ -1540,7 +2508,7 @@ server.registerTool(
   async ({ project_dir, chapter_path, image_rel_path, caption }) => {
     const targetChapter = assertInsideProject(project_dir, chapter_path);
     if (!await exists(targetChapter)) throw new Error(`\u7AE0\u8282\u6587\u4EF6\u4E0D\u5B58\u5728: ${targetChapter}`);
-    const content = await fs.readFile(targetChapter, "utf8");
+    const content = await fs6.readFile(targetChapter, "utf8");
     const cleanCaption = caption.replace(/[\[\]\r\n]/g, " ").trim();
     const cleanSrc = image_rel_path.replace(/\\/g, "/").trim();
     if (content.includes(`(${cleanSrc})`)) {
@@ -1550,9 +2518,9 @@ server.registerTool(
 
 ![${cleanCaption}](${cleanSrc})
 `;
-    await fs.writeFile(targetChapter, content.replace(/\s*$/, "") + snippet, "utf8");
+    await fs6.writeFile(targetChapter, content.replace(/\s*$/, "") + snippet, "utf8");
     return {
-      content: [{ type: "text", text: `\u5DF2\u5C06 ![${cleanCaption}](${cleanSrc}) \u5199\u5165 ${path.basename(targetChapter)}` }],
+      content: [{ type: "text", text: `\u5DF2\u5C06 ![${cleanCaption}](${cleanSrc}) \u5199\u5165 ${path6.basename(targetChapter)}` }],
       structuredContent: { inserted: true }
     };
   }
@@ -1560,52 +2528,170 @@ server.registerTool(
 server.registerTool(
   "update_cover_metadata",
   {
-    title: "\u4FDD\u5B58\u53CC\u5C42\u5C01\u9762\u53C2\u6570\u81F3 book_source.md",
-    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u66F4\u65B0 book_source.md \u9876\u90E8 YAML Front Matter \u7684\u5C01\u9762\u4E0E\u5356\u70B9\u53C2\u6570",
+    title: "\u4FDD\u5B58\u6210\u54C1\u5C01\u9762\u53C2\u6570\u81F3 book_source.md",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u66F4\u65B0 book_source.md \u9876\u90E8 YAML Front Matter \u7684\u6210\u54C1\u5C01\u9762\u8DEF\u5F84",
     inputSchema: {
       project_dir: z.string(),
-      cover: z.string().optional(),
-      cover_art: z.string().optional(),
-      cover_accent: z.string().optional(),
-      selling_points: z.string().optional(),
-      cover_layout: z.enum(["editorial", "fullbleed"]).optional()
+      cover: z.string().optional()
     },
     _meta: { ui: { visibility: ["app"] } }
   },
-  async ({ project_dir, cover, cover_art, cover_accent, selling_points, cover_layout }) => {
-    const resolved = path.resolve(project_dir);
-    const bookSourcePath = path.join(resolved, "book_source.md");
+  async ({ project_dir, cover }) => {
+    const resolved = path6.resolve(project_dir);
+    const bookSourcePath = path6.join(resolved, "book_source.md");
     if (!await exists(bookSourcePath)) {
       throw new Error("\u5F53\u524D\u9879\u76EE\u5C1A\u672A\u751F\u6210 book_source.md\uFF0C\u8BF7\u5148\u5728 Stage 6 \u751F\u6210\u6392\u7248\u6E90 Markdown \u540E\u518D\u5199\u5165\uFF0C\u6216\u76F4\u63A5\u5728\u4EA4\u4ED8\u4E2D\u5FC3\u4F20\u53C2\u6784\u5EFA\u3002");
     }
-    const raw = await fs.readFile(bookSourcePath, "utf8");
+    const raw = await fs6.readFile(bookSourcePath, "utf8");
     const fmMatch = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
     if (!fmMatch) {
       throw new Error("book_source.md \u7F3A\u5C11 YAML Front Matter (--- ... ---)\uFF0C\u65E0\u6CD5\u81EA\u52A8\u66F4\u65B0\u5C01\u9762\u5B57\u6BB5\u3002");
     }
-    const updates = [
-      ["cover", cover?.trim()],
-      ["cover_art", cover_art?.trim()],
-      ["cover_accent", cover_accent?.trim()],
-      ["selling_points", selling_points?.trim()],
-      ["cover_layout", cover_layout?.trim()]
-    ];
-    const lines = fmMatch[2].split(/\r?\n/);
-    for (const [key, val] of updates) {
-      const idx = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
-      if (val) {
-        const lineText = `${key}: ${JSON.stringify(val)}`;
-        if (idx >= 0) lines[idx] = lineText;
-        else lines.push(lineText);
-      } else if (idx >= 0) {
-        lines.splice(idx, 1);
-      }
+    const cleanCover = cover?.trim();
+    const lines = fmMatch[2].split(/\r?\n/).filter((l) => !/^(cover_art|cover_accent|selling_points|cover_layout)\s*:/.test(l));
+    const idx = lines.findIndex((l) => /^cover\s*:/.test(l));
+    if (cleanCover) {
+      const lineText = `cover: ${toPortableBookSourcePath(resolved, cleanCover)}`;
+      if (idx >= 0) lines[idx] = lineText;
+      else lines.push(lineText);
+    } else if (idx >= 0) {
+      lines.splice(idx, 1);
     }
     const nextContent = fmMatch[1] + lines.join("\n") + fmMatch[3] + raw.slice(fmMatch[0].length);
-    await fs.writeFile(bookSourcePath, nextContent, "utf8");
+    await fs6.writeFile(bookSourcePath, nextContent, "utf8");
     return {
-      content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u53CC\u5C42\u5C01\u9762\u53C2\u6570\u81F3 book_source.md" }],
+      content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u5C01\u9762\u914D\u7F6E\u81F3 book_source.md" }],
       structuredContent: { saved: true }
+    };
+  }
+);
+server.registerTool(
+  "save_book_parts",
+  {
+    title: "\u4FDD\u5B58\u5168\u4E66 @part \u5206\u7F16\u7F16\u6392",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u5C06\u7AE0\u8282\u5206\u7F16\u5206\u7EC4\u6301\u4E45\u5316\u5230 book-meta.json\uFF0C\u4F9B\u7AE0\u8282\u770B\u677F\u4E0E make_pdf_md.py \u81EA\u52A8\u751F\u6210 @part \u4F7F\u7528",
+    inputSchema: {
+      project_dir: z.string(),
+      parts: z.array(
+        z.object({
+          title: z.string().min(1),
+          chapters: z.array(z.string())
+        })
+      )
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, parts }) => {
+    const resolved = path6.resolve(project_dir);
+    if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+    const cleanParts = parts.map((p) => ({
+      title: p.title.trim(),
+      chapters: p.chapters.map((c) => c.trim()).filter(Boolean)
+    })).filter((p) => p.title);
+    await saveBookMeta(resolved, { parts: cleanParts });
+    const overview = await buildProjectOverview(resolved);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u4FDD\u5B58 ${cleanParts.length} \u4E2A\u5206\u7F16\u7ED3\u6784\u81F3 book-meta.json` }],
+      structuredContent: { activeProject: overview }
+    };
+  }
+);
+server.registerTool(
+  "save_book_targets",
+  {
+    title: "\u4FDD\u5B58\u5168\u4E66\u5B57\u6570\u4E0E\u5355\u7AE0\u7BC7\u5E45\u76EE\u6807",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u8BBE\u7F6E\u76EE\u6807\u603B\u5B57\u6570\u53CA\u5355\u7AE0\u4E0A\u4E0B\u9650\u8B66\u6212\u7EBF\uFF08\u540C\u6B65\u7ED9 check.py\uFF09",
+    inputSchema: {
+      project_dir: z.string(),
+      target_total_chars: z.number().optional(),
+      min_chapter_chars: z.number().optional(),
+      max_chapter_chars: z.number().optional()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, target_total_chars, min_chapter_chars, max_chapter_chars }) => {
+    const resolved = path6.resolve(project_dir);
+    if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+    await saveBookMeta(resolved, {
+      targetTotalChars: target_total_chars ?? 0,
+      minChapterChars: min_chapter_chars ?? 0,
+      maxChapterChars: max_chapter_chars ?? 0
+    });
+    const overview = await buildProjectOverview(resolved);
+    return {
+      content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u5168\u4E66\u5B57\u6570\u76EE\u6807\u4E0E\u5355\u7AE0\u533A\u95F4\u8BBE\u5B9A" }],
+      structuredContent: { activeProject: overview }
+    };
+  }
+);
+server.registerTool(
+  "save_visual_theme",
+  {
+    title: "\u4FDD\u5B58\u5168\u4E66\u89C6\u89C9\u4E3B\u9898\u9884\u8BBE",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u8BBE\u7F6E\u89C6\u89C9\u4E3B\u9898\u9884\u8BBE\uFF08copper / business / warm / magazine\uFF09",
+    inputSchema: {
+      project_dir: z.string(),
+      visual_theme: z.enum(["copper", "business", "warm", "magazine"])
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, visual_theme }) => {
+    const resolved = path6.resolve(project_dir);
+    if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+    await saveBookMeta(resolved, { visualTheme: visual_theme });
+    const overview = await buildProjectOverview(resolved);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u5207\u6362\u5168\u4E66\u89C6\u89C9\u4E3B\u9898\u4E3A ${visual_theme}` }],
+      structuredContent: { activeProject: overview, visualTheme: visual_theme }
+    };
+  }
+);
+server.registerTool(
+  "confirm_book_title",
+  {
+    title: "\u62CD\u677F\u9009\u5B9A\u6B63\u5F0F\u4E66\u540D",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u5C06\u9009\u5B9A\u7684\u4E3B\u526F\u6807\u9898\u5199\u5165 book-meta.json\u3001STATUS.md \u4E0E book_source.md",
+    inputSchema: {
+      project_dir: z.string(),
+      title: z.string().min(1),
+      subtitle: z.string().optional(),
+      advance_stage: z.boolean().optional()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, title, subtitle, advance_stage }) => {
+    const resolved = path6.resolve(project_dir);
+    if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+    const cleanTitle = title.trim().replace(/^[《「]|[》」]$/g, "");
+    const cleanSub = (subtitle || "").trim();
+    const fullName = cleanSub ? `\u300A${cleanTitle}\uFF1A${cleanSub}\u300B` : `\u300A${cleanTitle}\u300B`;
+    await saveBookMeta(resolved, { title: cleanTitle, subtitle: cleanSub });
+    const statusPath = path6.join(resolved, "STATUS.md");
+    if (await exists(statusPath)) {
+      const raw = await fs6.readFile(statusPath, "utf8");
+      const lines = raw.split(/\r?\n/);
+      let touchedProj = false;
+      for (let i = 0; i < lines.length; i++) {
+        if (/^[-*]\s*项目[：:]/.test(lines[i])) {
+          lines[i] = `- \u9879\u76EE\uFF1A${fullName}`;
+          touchedProj = true;
+        } else if (advance_stage && /^[-*]\s*当前阶段[：:]/.test(lines[i]) && /Stage\s*[01]\b/i.test(lines[i])) {
+          lines[i] = lines[i].replace(/Stage\s*[01][^（(]*/i, "Stage 2 \u76EE\u5F55\u4E0E\u5927\u7EB2");
+        }
+      }
+      if (!touchedProj) {
+        lines.splice(1, 0, `- \u9879\u76EE\uFF1A${fullName}`);
+      }
+      await fs6.writeFile(statusPath, lines.join("\n"), "utf8");
+    }
+    await syncBookSourceFrontMatter(resolved, path6.join(resolved, "book_source.md"), {
+      title: cleanTitle,
+      subtitle: cleanSub
+    });
+    const overview = await buildProjectOverview(resolved);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u62CD\u677F\u4E66\u540D\uFF1A${fullName}` }],
+      structuredContent: { activeProject: overview }
     };
   }
 );

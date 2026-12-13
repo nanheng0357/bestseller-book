@@ -1,0 +1,74 @@
+"""bestseller-book 共享构建核心与 V1/V2 薄包装入口回归测试。"""
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+SHARED_BIN = PLUGIN_ROOT / 'shared' / 'bin'
+V1_BIN = PLUGIN_ROOT / 'skills' / 'local-bestseller-book' / 'bin'
+V2_BIN = PLUGIN_ROOT / 'skills' / 'local-bestseller-book-v2' / 'bin'
+
+
+def load_module_from(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class SharedBinTests(unittest.TestCase):
+    def test_v1_v2_blocks_wrappers_reexport_symbols(self):
+        b_shared = load_module_from(SHARED_BIN / 'blocks.py', 'shared_blocks')
+        b_v1 = load_module_from(V1_BIN / 'blocks.py', 'v1_blocks')
+        b_v2 = load_module_from(V2_BIN / 'blocks.py', 'v2_blocks')
+        for mod in (b_shared, b_v1, b_v2):
+            for sym in ('parse_blocks', 'split_title_body', 'chapter_sort_key', 'strip_cites', 'PART_NUM_RE'):
+                self.assertTrue(hasattr(mod, sym), f'{mod} missing {sym}')
+        ordered = sorted(['02-第10章.md', '00-前言.md', '01-第2章.md', '99-后记.md'], key=b_v2.chapter_sort_key)
+        self.assertEqual(ordered, ['00-前言.md', '01-第2章.md', '02-第10章.md', '99-后记.md'])
+
+    def test_v1_and_v2_cli_wrappers_all_formats(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            drafts = root / 'drafts'
+            figs = drafts / 'figs'
+            figs.mkdir(parents=True)
+            (drafts / '00-前言.md').write_text('# 前言\n\n导语内容。\n', encoding='utf-8')
+            (drafts / '01-第一章.md').write_text('# 第一章 起步\n\n正文内容【S001】。\n', encoding='utf-8')
+            (drafts / '02-第二章.md').write_text('# 第二章 进阶\n\n进阶方法内容。\n', encoding='utf-8')
+            qr = figs / 'qr.png'
+            Image.new('RGB', (160, 160), (20, 20, 20)).save(qr)
+            (root / 'book-meta.json').write_text(
+                json.dumps({'parts': [{'title': '第一编 基础', 'chapters': ['01-第一章.md']}]}),
+                encoding='utf-8',
+            )
+
+            for label, bin_dir in (('v1', V1_BIN), ('v2', V2_BIN)):
+                out_dir = root / label
+                out_dir.mkdir()
+                cmds = [
+                    [sys.executable, str(bin_dir / 'make_docx.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.docx')],
+                    [sys.executable, str(bin_dir / 'make_epub.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.epub')],
+                    [sys.executable, str(bin_dir / 'make_html.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--brand-image', str(qr), '--brand-guide', '自定义引导|换行文案', '--strip-cites', '--output', str(out_dir / 'book.html')],
+                    [sys.executable, str(bin_dir / 'make_pdf_md.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.md')],
+                ]
+                for cmd in cmds:
+                    res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
+                    self.assertEqual(res.returncode, 0, f'{label} failed {cmd[1]}:\n{res.stdout}\n{res.stderr}')
+
+                html_txt = (out_dir / 'book.html').read_text(encoding='utf-8')
+                self.assertIn('自定义引导<br>换行文案', html_txt)
+                self.assertNotIn('初壹书房', html_txt)
+                md_txt = (out_dir / 'book.md').read_text(encoding='utf-8')
+                self.assertIn('@part 第一编 基础', md_txt)
+                self.assertNotIn('【S001】', md_txt)
+
+
+if __name__ == '__main__':
+    unittest.main()

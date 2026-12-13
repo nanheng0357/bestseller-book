@@ -1,7 +1,7 @@
 # DOCX 排版规范（中文图书）
 
 用标准脚本生成（代替每次手写排版代码）：
-`python3 bin/make_docx.py --dir drafts/ --title "书名" --author "作者" --output 终稿.docx`
+`python3 bin/make_docx.py --dir drafts/ --title "书名" --author "作者" --output 终稿.docx [--flyleaf-image 扉页图.png] [--flyleaf-caption "引导文案"]`
 终稿交付加 `--strip-cites` 清除 `【S001】`/`【S-new-N】` 编辑标记。
 以下为样式规范（脚本已按此实现，手工调整时对照）：
 
@@ -88,18 +88,27 @@ set_para_border(p, sides=('top', 'left', 'bottom', 'right'))
 - 正文段落首行缩进抽查 10 处以上，无漏缩进。
 - 无孤行（段首单独一字被挤到行末等明显版式问题顺手修掉）。
 
-## AI 配图与信息图联动规范（image-generator / Nano Banana）
-- **触发时机**：Stage 6 第 0 步用户确认启用 AI 配图时，先统一定调全书美学风格（默认延续铜金 `#A77638` ＋ 炭墨 `#232323` ＋ 纯白/淡宣纸极简线描风格），再调用内置 `image-generator` 批量产出并保存到 `drafts/figs/`：
-  1. **出版级双层精装封面（`figs/cover_art.jpg`，核心推荐）**：**禁止让生图模型直接画封面上所有中文大小字和卖点**，而是采用「AI 全幅无字底画 ＋ 矢量精排层次」方案——让 `image-generator` 按 `3:4` 生成**严格零文字、左 62% 具纵深（前景＋铜金拱门/光影焦点＋远景山岚/环境）且右 38% 平滑羽化至纯白 `#FFFFFF` 的全景底画**；随后通过 `make_pdf_md.py --cover-art figs/cover_art.jpg --cover-accent <高亮词> --selling-points "<卖点1>|<卖点2>"`（或前置 YAML `cover_art:` / `selling_points:`），由 PDF 引擎满铺裁剪（零白边）并在右栏自动叠加矢量思源宋体竖排主标题（末词铜金点睛）＋副标题＋铜金竖线卖点栏＋`作者 — 著`。（若要同步生成 EPUB/DOCX 独立封面图，可将渲染后的 PDF 第 1 页导出为 `cover.png`。）
+## AI 配图与信息图联动规范（image-generator / Nano Banana 3）
+- **触发时机**：Stage 6 第 0 步用户确认启用 AI 配图时，先统一定调全书美学风格，再调用内置 `image-generator`（Nano Banana 3）产出并保存到 `drafts/figs/`：
+  1. **出版级精装成品封面（`figs/cover_full.png`，核心推荐）**：必须以**一线书籍装帧艺术总监**视角主导 `3:4` 竖版成品封面设计，由 **Nano Banana 3（`image-generator`）一次性生成包含完整中文文字排版的精装封面**，严格遵循以下出版级设计标准：
+     - **构图与呼吸留白**：整幅保留 **40% 以上干净留白区**（如非对称三分构图、大图小文留白或居中碑铭式）；四周严格预留 **≥ 8%–10% 出血安全边距**，禁止任何文字或主视觉元素贴边被裁切。
+     - **四级字体层级秩序**：
+       1. **L1 主标题**（占视觉权重 60%）：厚重端正的中文高定宋体/现代黑体，字号醒目克制，禁止花哨变形艺术字；主标题内核心点睛词可用铜金 `#A77638` 或朱砂色作唯一高亮焦点。
+       2. **L2 副标题**（占权重 20%）：字号约为主标题的 35%–45%，字距舒朗，安静承托书名主旨。
+       3. **L3 核心卖点 / 腰封区**（占权重 12%）：最多 2 句精炼卖点文案，置于极细铜金分隔线或象牙宣纸腰封区块内。
+       4. **L4 作者署名与眉标**（占权重 8%）：`作者 · 著` 克制落款于版面下方或角落，不喧宾夺主。
+     - **色彩克制与物理材质**：全封面严格限制 **1 主色 + 1 辅色 + 1 金属点睛色（≤ 3 色）**，强调特种艺术纸纤维、压凹、烫哑金、微弱布纹/宣纸肌理等真实书籍装帧触感，**严禁廉价网图海报感、多巴胺彩虹渐变与炫光特效**。
+     - **单一核心意象隐喻**：只用 1 个精准克制的主视觉隐喻（如光影棱镜、几何秩序线稿、留白静物），禁止堆砌人物或杂乱图标。
+     - **交付绑定**：通过 `make_pdf_md.py --cover drafts/figs/cover_full.png`（或前置 YAML `cover:`）全幅满铺写入 PDF，并同步传入 `make_epub.py --cover` 与 `make_docx.py --cover`。
   2. **章节插图与概念信息图（`figs/chXX-*.png`）**：使用 `4:3` 或 `16:9` **纯白背景（`#FFFFFF`，无外框与灰底）**，融入书页纸面；概念信息图仅放 3–6 个简洁大字中文核心词，禁止密集长段小字以防错字黏连。在章节正文对应段落下方独立成行写入 `![图注说明](figs/chXX-*.png)`（PDF 自动按页宽 90%、最高 110mm 居中缩放并带居中图注）。
   3. **精密数值表格/数据图**：多列对比与精确数字仍优先使用 Markdown 表格（自动渲染为铜金三线表）或脚本生成矢量图后再引用，不由生图模型直接绘制数值表。
-- **质量门禁**：每张 AI 配图生成后先读图目视核验（白底干净、无乱码错字、无裁切），再运行 `build.py --asset-dir drafts/` 与 `bin/check.py` 验收。
+- **质量门禁**：每张 AI 配图生成后先用 `read_file` 读图目视核验（逐字检查封面主标题/副标题/卖点/作者零错字无乱码、留白与边距舒适、插图白底干净无裁切），再运行 `build.py --asset-dir drafts/` 与 `bin/check.py` 验收。
 
 ## 排版 PDF（用「畅销书 PDF 排版技能」`local-book-pdf-style`）
 - PDF 生成一律调用已安装的 `local-book-pdf-style`（位于 `~/.gemini/config/plugins/book-pdf-style/skills/local-book-pdf-style/`），不用 soffice 直接转 DOCX（样式以该技能的铜金畅销书版式为准，默认 A4 开本，支持 `--page-size a4|16k|b5`）。
 - 步骤：
   1. 用 `bin/make_pdf_md.py` 将 `drafts/` 转为该技能的 Markdown 稿件：
-   `python <skill_dir>/bin/make_pdf_md.py --dir drafts/ --title "书名" --author "作者" --output 稿件.md`
+   `python <skill_dir>/bin/make_pdf_md.py --dir drafts/ --title "书名" --author "作者" --output 稿件.md [--flyleaf-image 扉页图.png] [--flyleaf-caption "引导文案"]`
    终稿交付构建必须加 `--strip-cites`（清除 `【S001】`/`【S-new-N】` 编辑标记，读者版不带审计标记；样张可不加）
    （自动处理 front matter＋`@chapter`/`@preface`/`@epilogue` 标记＋第X章前缀剥离；`@part`（编）需手工插入，`##`/`###`、`>`、`!> `、`|`表格原样透传）。格式细节见该技能 `SKILL.md`，示例见其 `examples/sample.md`。
   2. `python ~/.gemini/config/plugins/book-pdf-style/skills/local-book-pdf-style/build.py 稿件.md -o 输出.pdf`（样张加 `--sample`）
@@ -115,8 +124,8 @@ set_para_border(p, sides=('top', 'left', 'bottom', 'right'))
 
 ## EPUB（默认交付）
 - 定位：上架电子书平台（微信读书、豆瓣阅读等）用的格式；默认包含在交付中，与 DOCX/PDF 一起生成。
-- 命令：`bin/make_epub.py --dir drafts/ --title "书名" --author "作者" --output <书名slug>.epub [--cover 封面.jpg]`；终稿加 `--strip-cites` 清除编辑标记
-- 实现：手写 EPUB3 模板＋系统 Info-ZIP `zip` 打包，**不依赖 ebooklib**（2026-10-03 起；此前 ebooklib 方案在用户真机上出现过打不开的事故，已废弃）。只需系统 `python3` 和 `zip` 命令，无 venv 依赖。
+- 命令：`bin/make_epub.py --dir drafts/ --title "书名" --author "作者" --output <书名slug>.epub [--cover 封面.jpg] [--flyleaf-image 扉页图.png] [--flyleaf-caption "引导文案"]`；终稿加 `--strip-cites` 清除编辑标记
+- 实现：手写 EPUB3 模板＋Python 标准库 `zipfile` 打包，**不依赖 ebooklib 与外部 `zip` 工具**（2026-10-03 起改用自研模板）。只需系统 `python3`，无额外 venv/CLI 依赖。
 - 输入约定：`drafts/` 下每章一个 .txt/.md 文件，文件名排序即章节顺序；每文件首个非空行为章节标题，其余按空行分段。
 - 中文排版：CSS `p { text-indent: 2em; }`（首行缩进两个字符），`lang="zh"`，自动生成标题页，目录（NCX/Nav）自动生成；封面图片可选；正文插图（`figure` 块）自动收进 `EPUB/images/`。
 - 硬规则（2026-10-03 真机事故换来的，勿删）：
@@ -127,7 +136,7 @@ set_para_border(p, sides=('top', 'left', 'bottom', 'right'))
 
 ## 精装 HTML 电子书（默认交付，2026-11-27 起）
 - 定位：手机/微信内离线阅读的单文件精装版，与 DOCX/PDF/EPUB 并列必交；完整规范（用户 2026-11-27 定版提示词）见 `references/html-ebook.md`，本节只记构建方法。
-- 命令：`bin/make_html.py --dir drafts/ --title "书名" --subtitle "副标题" --author "作者" --slug <book-slug> --output "<书名>-手机精装版.html"`；终稿交付加 `--strip-cites` 清除编辑标记。可选 `--kicker`（英文眉标）、`--preset song|magazine|business|warm`（默认 song 宋韵宣纸朱砂风）、`--brand-image 品牌图`（仅用户上传品牌图/二维码图时启用开屏弹窗，未上传不生成）、`--sutra-chapters 附录,原文`（整章经卷装裱的章题关键词）、`--version v1.0`。
+- 命令：`bin/make_html.py --dir drafts/ --title "书名" --subtitle "副标题" --author "作者" --slug <book-slug> --output "<书名>-手机精装版.html"`；终稿交付加 `--strip-cites` 清除编辑标记。可选 `--kicker`（英文眉标）、`--brand`（品牌名，缺省随作者署名）、`--preset song|magazine|business|warm`（默认 song 宋韵宣纸朱砂风）、`--brand-image 品牌图`（仅用户上传品牌图/二维码图时启用开屏弹窗，未上传不生成）、`--brand-guide "引导文案"`（支持回车或 `|` 分行，留空则不渲染文字）、`--sutra-chapters 附录,原文`（整章经卷装裱的章题关键词）、`--version v1.0`。
 - 输入约定与三端共用：`drafts/` 每章一个 .txt/.md，首个非空行为标题，排序用 `blocks.chapter_sort_key`；「第X编 …」文件为编标记（设其后章节的分编 `g`，有正文则本身作为编首语入册）；正文块解析共用 `bin/blocks.py`，与 EPUB/PDF 口径一致。
 - 实现要点（脚本已内置，勿手写 HTML 逐章拼贴）：`const CH=[{t,g,h}]` 程序化组装、原文零删减；CSS/JS/噪点纹理/SVG 饰角全内嵌，品牌图与正文插图 Base64 内嵌，外链为零；`localStorage` 键 `ebook-<slug>-v1` 存 `{read,pos,notes,last,theme,font,lh}`；三套纸色（宣纸 `#f4efe6`/竹青 `#e6ede1`/松烟 `#111317`）+ 4 档字号 + 3 档行距；首页精装书封 + 杂志风分编目录（徽章/字数/预计分钟/已阅状态/微进度条）+ 进度与续读；阅读页毛玻璃栏 + 实时进度线 + 章头 + 自动装裱（短引用→ `.sutra-callout` 卷轴金句卡、练习类 h2→卡片标题、列表→卡片、表格→ `.tbl` 横滑卡）；表格空白单元格自动升级 `contenteditable` 手写格（提示栏 + 清空本表 + 自动保存）；读至 ≥92% 自动标记已读；悬浮双钮（小节导航/回顶）+ 排版抽屉 + Toast。
 - 构建后自检（脚本自动跑，不过不交付）：外链 0、模板占位符清零、源正文字数与渲染字数逐字比对一致、有 node 时内嵌 JS 过 `node --check`。交付前再人工抽查：手机宽度目检首页与一章、点开一章验证续读恢复与手写格保存。

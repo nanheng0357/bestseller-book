@@ -1,0 +1,130 @@
+export interface BookVersionInfo {
+  version: 'v1' | 'v2';
+}
+
+export interface RecentState {
+  lastProjectDir?: string;
+  recentProjects: string[];
+  preferredVersion?: 'v1' | 'v2';
+  freshStart?: boolean;
+}
+
+
+export interface DiscoveredProject {
+  path: string;
+  name: string;
+  hasStatus: boolean;
+  hasDrafts: boolean;
+  hasBriefs: boolean;
+  draftCount: number;
+  currentStage: string;
+}
+
+
+export interface CheckIssue {
+  level: 'ERROR' | 'WARNING' | 'INFO';
+  text: string;
+  fileName?: string;
+  lineNo?: number;
+}
+
+export interface SourceEntry {
+  id: string;
+  claim: string;
+  source: string;
+  status: string;
+  lineNo: number;
+}
+
+export interface RosterEntry {
+  name: string;
+  firstChapter: string;
+  status: string;
+  note: string;
+  lineNo: number;
+}
+
+export interface TermEntry {
+  standard: string;
+  aliases: string;
+  lineNo: number;
+}
+
+export interface BannedEntry {
+  pattern: string;
+  isRegex: boolean;
+  lineNo: number;
+}
+
+export interface RequiredEntry {
+  trigger: string;
+  isRegex: boolean;
+  items: string;
+  lineNo: number;
+}
+
+export interface EnvStatus {
+  pythonCmd: string;
+  pythonOk: boolean;
+  pythonVersion: string;
+  packages: {
+    docx: boolean;
+    pil: boolean;
+    reportlab: boolean;
+    pypdf: boolean;
+  };
+  pdfSkillReady: boolean;
+  allReady: boolean;
+  missingPackages: string[];
+  installHint: string;
+  checkedAt: string;
+}
+
+export interface DeliverableFileInfo {
+  kind: 'docx' | 'epub' | 'html' | 'pdf_sample' | 'pdf' | 'pdf_md';
+  label: string;
+  exists: boolean;
+  fileName?: string;
+  path?: string;
+  sizeBytes?: number;
+  mtime?: string;
+}
+
+
+export interface BookPart {
+  title: string;
+  chapters: string[];
+}
+
+export type VisualTheme = 'copper' | 'business' | 'warm' | 'magazine';
+
+export interface BookMeta {
+  title?: string;
+  subtitle?: string;
+  author?: string;
+  flyleafImage?: string;
+  flyleafCaption?: string;
+  parts?: BookPart[];
+  targetTotalChars?: number;
+  minChapterChars?: number;
+  maxChapterChars?: number;
+  visualTheme?: VisualTheme;
+}
+
+export interface NamingCandidate {
+  title: string;
+  subtitle: string;
+  sellingPoint: string;
+}
+
+
+export interface BuildStepResult {
+  step: string;
+  ok: boolean;
+  exitCode: number;
+  outputPath?: string;
+  sizeBytes?: number;
+  stdout: string;
+  stderr: string;
+}
+
