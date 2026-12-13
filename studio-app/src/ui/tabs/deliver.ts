@@ -1,6 +1,7 @@
 import { bindChartTooltips, buildDeliverablesSizeChartSvg, buildFlyleafPreviewCardHtml } from '../charts.js';
 import { openInlineEditor, readImageFileAsDataUrl } from '../modals.js';
 import { openBlurbEditorModal, openHtmlReaderModal } from '../p3modals.js';
+import { openEpubInspectorModal, openPdfInspectorModal } from '../p5modals.js';
 import {
   actions,
   app,
@@ -267,6 +268,16 @@ export function renderDeliverTab() {
               ${
                 d.kind === 'html' && d.exists && d.path
                   ? `<button class="btn btn-primary" data-preview-html="${escapeHtml(d.path)}" data-preview-label="${escapeHtml(d.fileName || d.label)}" type="button">试读预览</button>`
+                  : ''
+              }
+              ${
+                (d.kind === 'pdf' || d.kind === 'pdf_sample') && d.exists && d.path
+                  ? `<button class="btn btn-primary" data-inspect-pdf="${escapeHtml(d.path)}" data-inspect-label="${escapeHtml(d.fileName || d.label)}" type="button">体检/预览</button>`
+                  : ''
+              }
+              ${
+                d.kind === 'epub' && d.exists && d.path
+                  ? `<button class="btn btn-primary" data-inspect-epub="${escapeHtml(d.path)}" data-inspect-label="${escapeHtml(d.fileName || d.label)}" type="button">结构体检</button>`
                   : ''
               }
               ${
@@ -654,6 +665,22 @@ export function renderDeliverTab() {
       const pth = btn.dataset.previewHtml;
       const lbl = btn.dataset.previewLabel || 'HTML 电子书';
       if (pth) openHtmlReaderModal(reg.projectDir, pth, lbl);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-inspect-pdf]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pth = btn.dataset.inspectPdf;
+      const lbl = btn.dataset.inspectLabel || 'PDF 交付物';
+      if (pth) openPdfInspectorModal(reg.projectDir, pth, lbl);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-inspect-epub]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pth = btn.dataset.inspectEpub;
+      const lbl = btn.dataset.inspectLabel || 'EPUB 电子书';
+      if (pth) openEpubInspectorModal(reg.projectDir, pth, lbl);
     });
   });
 

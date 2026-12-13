@@ -206,5 +206,42 @@ export interface TextSearchMatch {
   scope: 'drafts' | 'briefs' | 'root';
 }
 
+export interface PdfInspectionResult {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  pageCount: number;
+  pageSizeText: string;
+  outlines: Array<{ title: string; level: number }>;
+  linkCount: number;
+  fonts: string[];
+  dataUrl?: string;
+}
+
+export interface EpubInspectionResult {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  title: string;
+  author: string;
+  language: string;
+  identifier: string;
+  hasCoverImage: boolean;
+  spineCount: number;
+  navCount: number;
+  imageCount: number;
+  chapters: Array<{ idref: string; href: string }>;
+}
+
+export interface DraftSnapshotSummary {
+  id: string;
+  createdAt: string;
+  note: string;
+  scope: 'all' | 'single';
+  fileCount: number;
+  totalChars: number;
+  files: string[];
+}
+
 
 

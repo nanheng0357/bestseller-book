@@ -48,6 +48,14 @@ import {
   searchProjectText,
   updateProjectStatus,
 } from './server/p4tools.js';
+import {
+  inspectEpubDeliverable,
+  inspectPdfDeliverable,
+  listDraftSnapshots,
+  reorderChapters,
+  restoreDraftSnapshot,
+  saveDraftSnapshot,
+} from './server/p5tools.js';
 import { buildProjectOverview, getProjectRegistries, scanProjects } from './server/scanner.js';
 import {
   assertInsideProject,
@@ -1778,6 +1786,126 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: `已更新 STATUS.md（${res.updatedAt}）` }],
       structuredContent: { statusUpdate: res, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'reorder_chapters',
+  {
+    title: '安全调序并重编号章节文件',
+    description: '仅供 UI 调用：按新顺序两阶段重命名 drafts/ 与 briefs/，并同步更新 book-meta.json 的 parts 分编',
+    inputSchema: {
+      project_dir: z.string(),
+      ordered_files: z.array(z.string()),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, ordered_files }) => {
+    const res = await reorderChapters({ projectDir: project_dir, orderedFiles: ordered_files });
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `已完成章节调序：共更新 ${res.renamedCount} 个文件前缀` }],
+      structuredContent: { reorderResult: res, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'inspect_pdf_deliverable',
+  {
+    title: '检视与预览 Stage 6 PDF 交付物',
+    description: '仅供 UI 调用：解析 PDF 页数、开本、目录大纲、跳转链接、内嵌字体并返回预览 Data URL',
+    inputSchema: {
+      project_dir: z.string(),
+      file_path: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, file_path }) => {
+    const info = await inspectPdfDeliverable(project_dir, file_path);
+    return {
+      content: [{ type: 'text', text: `已解析 PDF：${info.fileName}（${info.pageCount} 页）` }],
+      structuredContent: { pdfInfo: info },
+    };
+  },
+);
+
+server.registerTool(
+  'inspect_epub_deliverable',
+  {
+    title: '检视 Stage 6 EPUB 结构完整性',
+    description: '仅供 UI 调用：解析 EPUB 元数据、Spine 章节列表、TOC 导航数与封面/图片资源统计',
+    inputSchema: {
+      project_dir: z.string(),
+      file_path: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, file_path }) => {
+    const info = await inspectEpubDeliverable(project_dir, file_path);
+    return {
+      content: [{ type: 'text', text: `已解析 EPUB：${info.fileName}（Spine ${info.spineCount} 篇）` }],
+      structuredContent: { epubInfo: info },
+    };
+  },
+);
+
+server.registerTool(
+  'save_draft_snapshot',
+  {
+    title: '保存全书或单章草稿快照',
+    description: '仅供 UI 调用：将 drafts/ 内容备份至持久化快照区，支持备注与回滚',
+    inputSchema: {
+      project_dir: z.string(),
+      note: z.string().optional(),
+      target_file: z.string().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, note, target_file }) => {
+    const snap = await saveDraftSnapshot({ projectDir: project_dir, note, targetFile: target_file });
+    return {
+      content: [{ type: 'text', text: `已创建草稿快照：${snap.note}（${snap.fileCount} 篇，${snap.totalChars} 字）` }],
+      structuredContent: { snapshot: snap },
+    };
+  },
+);
+
+server.registerTool(
+  'list_draft_snapshots',
+  {
+    title: '获取项目历史草稿快照列表',
+    description: '仅供 UI 调用：列出当前项目已保存的全部草稿备份快照',
+    inputSchema: { project_dir: z.string() },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir }) => {
+    const snapshots = await listDraftSnapshots(project_dir);
+    return {
+      content: [{ type: 'text', text: `共找到 ${snapshots.length} 份历史快照` }],
+      structuredContent: { snapshots },
+    };
+  },
+);
+
+server.registerTool(
+  'restore_draft_snapshot',
+  {
+    title: '恢复到历史草稿快照（含自动回滚保护）',
+    description: '仅供 UI 调用：自动备份当前状态后，将 drafts/ 恢复为指定快照内容',
+    inputSchema: {
+      project_dir: z.string(),
+      snapshot_id: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, snapshot_id }) => {
+    const res = await restoreDraftSnapshot({ projectDir: project_dir, snapshotId: snapshot_id });
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `已从快照恢复 ${res.restoredCount} 个章节文件` }],
+      structuredContent: { restoreResult: res, activeProject: overview },
     };
   },
 );

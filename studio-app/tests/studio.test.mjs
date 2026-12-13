@@ -339,6 +339,39 @@ test('MCP Studio end-to-end regression suite', async () => {
     });
     assert.equal(stRes.structuredContent.activeProject.currentStageId, '5');
 
+    // 5k. P5 Module L/M/N: Reorder chapters, PDF/EPUB inspection & Draft snapshots/restore
+    const pdfDeliver = allBuild.structuredContent.buildResult.deliverables.find((d) => d.kind === 'pdf');
+    const epubDeliver = allBuild.structuredContent.buildResult.deliverables.find((d) => d.kind === 'epub');
+    assert.ok(pdfDeliver?.exists && epubDeliver?.exists);
+
+    const pdfInsp = await callTool('inspect_pdf_deliverable', { project_dir: projDir, file_path: pdfDeliver.path });
+    assert.ok(pdfInsp.structuredContent.pdfInfo.pageCount >= 4);
+    assert.ok(pdfInsp.structuredContent.pdfInfo.outlines.length >= 1);
+    assert.ok(pdfInsp.structuredContent.pdfInfo.dataUrl.startsWith('data:application/pdf;base64,'));
+
+    const epubInsp = await callTool('inspect_epub_deliverable', { project_dir: projDir, file_path: epubDeliver.path });
+    assert.equal(epubInsp.structuredContent.epubInfo.title, '回归之书');
+    assert.ok(epubInsp.structuredContent.epubInfo.spineCount >= 1);
+
+    // Save draft snapshot, modify draft, verify restore & guard backup
+    const snapRes = await callTool('save_draft_snapshot', { project_dir: projDir, note: '重构前备份' });
+    assert.equal(snapRes.structuredContent.snapshot.fileCount, 2);
+    await fs.writeFile(path.join(projDir, 'drafts', '01-第一章-聚焦重构.md'), '# 第一章 损坏测试\n\n临时覆盖内容\n', 'utf8');
+    await callTool('restore_draft_snapshot', { project_dir: projDir, snapshot_id: snapRes.structuredContent.snapshot.id });
+    const recoveredTxt = await fs.readFile(path.join(projDir, 'drafts', '01-第一章-聚焦重构.md'), 'utf8');
+    assert.ok(recoveredTxt.includes('【S999】'));
+    const snapsAfter = await callTool('list_draft_snapshots', { project_dir: projDir });
+    assert.ok(snapsAfter.structuredContent.snapshots.length >= 2);
+
+    // Reorder chapters (swap 02 before 01) & sync book-meta parts
+    const roRes = await callTool('reorder_chapters', {
+      project_dir: projDir,
+      ordered_files: ['02-第2章-闭环方法.md', '01-第一章-聚焦重构.md'],
+    });
+    assert.equal(roRes.structuredContent.reorderResult.renamedCount, 2);
+    const syncedParts = roRes.structuredContent.activeProject.bookMeta.parts[0].chapters;
+    assert.ok(syncedParts.includes('02-第一章-聚焦重构.md'));
+
     // 6. Reset state
     await callTool('reset_studio_state', {});
     const openFresh = await callTool('open_studio', {});

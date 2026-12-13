@@ -12,6 +12,7 @@ import {
 import type { BookPart, ProjectOverview } from './types.js';
 
 export function closeModal() {
+  document.querySelector('.modal-dialog')?.classList.remove('modal-wide');
   el('modalBackdrop').classList.add('hidden');
   el('modalBody').innerHTML = '';
   el('modalFoot').innerHTML = '';
@@ -24,26 +25,143 @@ export function openModal(title: string, bodyHtml: string, footHtml: string) {
   el('modalBackdrop').classList.remove('hidden');
 }
 
+function renderInlineMarkdownPreview(mdText: string): string {
+  const esc = escapeHtml;
+  const fmtInline = (s: string) =>
+    esc(s)
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/【(S(?:-new-\d+|\d+))】/g, '<span class="pv-cite">【$1】</span>');
+
+  const lines = mdText.split(/\r?\n/);
+  const out: string[] = [];
+  let quoteBuf: string[] = [];
+  let warnBuf: string[] = [];
+  let tblBuf: string[][] = [];
+
+  const flushQuote = () => {
+    if (quoteBuf.length > 0) {
+      out.push(`<blockquote class="pv-quote">${quoteBuf.map((l) => `<div>${fmtInline(l)}</div>`).join('')}</blockquote>`);
+      quoteBuf = [];
+    }
+  };
+  const flushWarn = () => {
+    if (warnBuf.length > 0) {
+      out.push(`<div class="pv-warn"><strong style="color:var(--pv-warn-tag);">【警示】</strong>${warnBuf.map((l) => `<div>${fmtInline(l)}</div>`).join('')}</div>`);
+      warnBuf = [];
+    }
+  };
+  const flushTbl = () => {
+    if (tblBuf.length > 0) {
+      const rows = tblBuf.filter((r) => !r.every((c) => /^[-:\s]+$/.test(c)));
+      if (rows.length > 0) {
+        const thead = `<thead><tr>${rows[0].map((c) => `<th>${fmtInline(c)}</th>`).join('')}</tr></thead>`;
+        const tbody = rows.slice(1).map((r) => `<tr>${r.map((c) => `<td>${fmtInline(c)}</td>`).join('')}</tr>`).join('');
+        out.push(`<table>${thead}<tbody>${tbody}</tbody></table>`);
+      }
+      tblBuf = [];
+    }
+  };
+
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (t.startsWith('!>')) {
+      flushQuote();
+      flushTbl();
+      warnBuf.push(t.slice(2).trim());
+      continue;
+    }
+    if (t.startsWith('>')) {
+      flushWarn();
+      flushTbl();
+      quoteBuf.push(t.slice(1).trim());
+      continue;
+    }
+    if (/^\|.*\|$/.test(t)) {
+      flushQuote();
+      flushWarn();
+      tblBuf.push(t.slice(1, -1).split('|').map((c) => c.trim()));
+      continue;
+    }
+    flushQuote();
+    flushWarn();
+    flushTbl();
+    if (!t) continue;
+    if (t.startsWith('# ')) out.push(`<h1>${fmtInline(t.slice(2))}</h1>`);
+    else if (t.startsWith('## ')) out.push(`<h2>${fmtInline(t.slice(3))}</h2>`);
+    else if (t.startsWith('### ')) out.push(`<h3>${fmtInline(t.slice(4))}</h3>`);
+    else {
+      const fig = t.match(/^!\[(.*?)\]\((.*?)\)$/);
+      if (fig) {
+        out.push(`<div class="pv-fig">🖼️ 插图：${esc(fig[1] || fig[2])} (<code>${esc(fig[2])}</code>)</div>`);
+      } else {
+        out.push(`<p>${fmtInline(t)}</p>`);
+      }
+    }
+  }
+  flushQuote();
+  flushWarn();
+  flushTbl();
+  return out.join('');
+}
+
 export async function openInlineEditor(
   filePath: string,
   displayTitle: string,
   lineHint?: { lineNo?: number; note?: string },
 ) {
   if (!state.project) return;
+  const proj = state.project;
   try {
     const res = await app.callServerTool({
       name: 'read_project_file',
-      arguments: { project_dir: state.project.projectDir, file_path: filePath },
+      arguments: { project_dir: proj.projectDir, file_path: filePath },
     });
     const sc = res.structuredContent as { filePath: string; relPath: string; exists: boolean; content: string } | undefined;
     if (!sc) return;
 
+    const dialog = document.querySelector('.modal-dialog');
+    dialog?.classList.add('modal-wide');
+    const cleanClose = () => {
+      dialog?.classList.remove('modal-wide');
+      closeModal();
+    };
+
+    const initialContent = sc.content;
+    const isDraftFile = sc.relPath.replace(/\\/g, '/').startsWith('drafts/');
+    const curTheme = proj.bookMeta?.visualTheme || 'copper';
+    const themeVarsMap: Record<string, string> = {
+      copper: '--pv-accent:#A77638;--pv-line:#C6A67D;--pv-quote:#F9F6F1;--pv-warn:#FCF8F0;--pv-warn-tag:#9C3227;--pv-tbl:#F3ECE2;',
+      business: '--pv-accent:#2F5D8A;--pv-line:#6F93B8;--pv-quote:#F2F6FA;--pv-warn:#F8F4F4;--pv-warn-tag:#9E3434;--pv-tbl:#E5ECF4;',
+      warm: '--pv-accent:#A4713A;--pv-line:#CFA574;--pv-quote:#FAF5EC;--pv-warn:#FDF6EE;--pv-warn-tag:#B0563A;--pv-tbl:#F4EBDD;',
+      magazine: '--pv-accent:#8A5A2B;--pv-line:#B03A2E;--pv-quote:#F9F4EE;--pv-warn:#FCF2F0;--pv-warn-tag:#B03A2E;--pv-tbl:#F2E9DF;',
+    };
+
+    let splitPreview = true;
+
+    const calcMetrics = (txt: string) => {
+      const chars = txt.replace(/\s+/g, '').length;
+      const mins = Math.max(1, Math.round(chars / 450));
+      return `${chars.toLocaleString('zh-CN')} 字 · 约 ${mins} 分钟阅读`;
+    };
+
     openModal(
       `${displayTitle} · ${sc.relPath}`,
       `
-        <div class="subbar" style="margin-bottom:0;">
-          <span class="badge">${sc.exists ? '已存在文件' : '新建文件 (保存后创建)'}</span>
-          <span id="editorCharCount" class="badge">${sc.content.replace(/\s+/g, '').length.toLocaleString('zh-CN')} 字</span>
+        <div class="editor-toolbar">
+          <div class="controls" style="gap:5px;">
+            <button class="editor-tool-btn" data-ed-ins="h2" type="button">## 小节</button>
+            <button class="editor-tool-btn" data-ed-ins="quote" type="button">&gt; 示例块</button>
+            <button class="editor-tool-btn" data-ed-ins="warn" type="button">!&gt; 警示块</button>
+            <button class="editor-tool-btn" data-ed-ins="table" type="button">| 表格</button>
+            <button class="editor-tool-btn" data-ed-ins="fig" type="button">![配图]</button>
+            <button class="editor-tool-btn" data-ed-ins="cite" type="button">【Sxxx】</button>
+          </div>
+          <div class="controls" style="gap:6px;">
+            <span id="editorCharCount" class="badge">${calcMetrics(sc.content)}</span>
+            <button id="btnToggleSplitPreview" class="editor-tool-btn" type="button">切为纯编辑</button>
+          </div>
         </div>
         ${
           lineHint?.note || lineHint?.lineNo
@@ -53,16 +171,60 @@ export async function openInlineEditor(
               </div>`
             : ''
         }
-        <textarea id="inlineEditorArea" class="textarea" spellcheck="false">${escapeHtml(sc.content)}</textarea>
+        <div id="editorSplitBox" class="editor-split">
+          <textarea id="inlineEditorArea" class="textarea" spellcheck="false">${escapeHtml(sc.content)}</textarea>
+          <div id="inlineEditorPreview" class="editor-preview" style="${themeVarsMap[curTheme] || themeVarsMap.copper}">${renderInlineMarkdownPreview(sc.content)}</div>
+        </div>
       `,
       `
+        ${isDraftFile ? `<button id="btnEditorSnapshot" class="btn" type="button">存为单章快照</button>` : ''}
         <button id="btnEditorAux" class="btn" type="button">在侧边栏打开</button>
         <button id="btnEditorCancel" class="btn" type="button">取消</button>
-        <button id="btnEditorSave" class="btn btn-primary" type="button">保存修改</button>
+        <button id="btnEditorSave" class="btn btn-primary" type="button">保存修改 (Ctrl+S)</button>
       `,
     );
 
     const area = el<HTMLTextAreaElement>('inlineEditorArea');
+    const preview = el('inlineEditorPreview');
+    const splitBox = el('editorSplitBox');
+    const toggleBtn = el('btnToggleSplitPreview');
+
+    const syncStatsAndPreview = () => {
+      el('editorCharCount').textContent = calcMetrics(area.value);
+      if (splitPreview) {
+        preview.innerHTML = renderInlineMarkdownPreview(area.value);
+      }
+    };
+
+    toggleBtn.addEventListener('click', () => {
+      splitPreview = !splitPreview;
+      splitBox.classList.toggle('single', !splitPreview);
+      preview.classList.toggle('hidden', !splitPreview);
+      toggleBtn.textContent = splitPreview ? '切为纯编辑' : '开启分栏预览';
+      if (splitPreview) syncStatsAndPreview();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-ed-ins]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.edIns;
+        const snippets: Record<string, string> = {
+          h2: '\n\n## 新小节标题\n\n',
+          quote: '\n\n> 示例：在此输入真实案例或场景细节。\n\n',
+          warn: '\n\n!> 警示：在此输入风险边界或易错误区提示。\n\n',
+          table: '\n\n| 维度 | 说明 | 动作 |\n|---|---|---|\n| 示例 | 内容 | 行动 |\n\n',
+          fig: '\n\n![插图说明文字](figs/diagram.png)\n\n',
+          cite: '【S001】',
+        };
+        const ins = snippets[kind || ''] || '';
+        const s = area.selectionStart ?? area.value.length;
+        const e = area.selectionEnd ?? area.value.length;
+        area.value = area.value.slice(0, s) + ins + area.value.slice(e);
+        area.focus();
+        area.setSelectionRange(s + ins.length, s + ins.length);
+        syncStatsAndPreview();
+      });
+    });
+
     if (lineHint?.lineNo && lineHint.lineNo > 0) {
       const lines = area.value.split('\n');
       const targetIdx = Math.min(lines.length - 1, lineHint.lineNo - 1);
@@ -79,12 +241,10 @@ export async function openInlineEditor(
         area.scrollTop = Math.max(0, targetScroll);
       }, 30);
     }
-    area.addEventListener('input', () => {
-      el('editorCharCount').textContent = `${area.value.replace(/\s+/g, '').length.toLocaleString('zh-CN')} 字`;
-    });
-    el('btnEditorCancel').addEventListener('click', closeModal);
-    el('btnEditorAux').addEventListener('click', () => openFileInAuxPane(sc.filePath));
-    el('btnEditorSave').addEventListener('click', async () => {
+
+    area.addEventListener('input', syncStatsAndPreview);
+
+    const doSave = async () => {
       const btn = el<HTMLButtonElement>('btnEditorSave');
       btn.disabled = true;
       btn.textContent = '保存中...';
@@ -92,20 +252,53 @@ export async function openInlineEditor(
         await app.callServerTool({
           name: 'save_project_file',
           arguments: {
-            project_dir: state.project!.projectDir,
+            project_dir: proj.projectDir,
             file_path: sc.filePath,
             content: area.value,
           },
         });
-        closeModal();
+        cleanClose();
         showBanner(`已保存 ${sc.relPath}`);
-        await actions.loadProject(state.project!.projectDir);
+        await actions.loadProject(proj.projectDir);
       } catch (err) {
         showBanner(`保存失败：${err instanceof Error ? err.message : String(err)}`);
         btn.disabled = false;
-        btn.textContent = '保存修改';
+        btn.textContent = '保存修改 (Ctrl+S)';
+      }
+    };
+
+    area.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void doSave();
       }
     });
+
+    document.getElementById('btnEditorSnapshot')?.addEventListener('click', async () => {
+      const base = sc.filePath.split(/[\\/]/).pop() || '';
+      try {
+        await app.callServerTool({
+          name: 'save_draft_snapshot',
+          arguments: {
+            project_dir: proj.projectDir,
+            target_file: base,
+            note: `编辑前存档 (${base})`,
+          },
+        });
+        showBanner(`已为 ${base} 创建保护快照。`);
+      } catch (err) {
+        showBanner(`快照失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
+    el('btnEditorCancel').addEventListener('click', () => {
+      if (area.value !== initialContent && !window.confirm('当前内容有未保存修改，确定放弃修改并关闭吗？')) {
+        return;
+      }
+      cleanClose();
+    });
+    el('btnEditorAux').addEventListener('click', () => openFileInAuxPane(sc.filePath));
+    el('btnEditorSave').addEventListener('click', () => void doSave());
   } catch (err) {
     showBanner(`读取文件失败：${err instanceof Error ? err.message : String(err)}`);
   }

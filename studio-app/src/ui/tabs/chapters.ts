@@ -2,6 +2,7 @@ import { bindChartTooltips, inferShortLabelFromName } from '../charts.js';
 import { closeModal, openInlineEditor, openModal, openPartsManagerModal } from '../modals.js';
 import { openGlobalReplaceModal, openOutlineComparisonModal } from '../p3modals.js';
 import { openNewChapterModal, openRenameChapterModal } from '../p4modals.js';
+import { openDraftSnapshotsModal, openReorderChaptersModal } from '../p5modals.js';
 import { el, escapeHtml, openFileInAuxPane, sendPromptToChat, state } from '../state.js';
 import type { BookMeta, ChapterInfo } from '../types.js';
 
@@ -174,6 +175,8 @@ export function renderChaptersTab() {
         </div>
         <div class="controls">
           <button id="btnNewChapter" class="btn btn-primary" type="button">+ 新建章节</button>
+          <button id="btnReorderChapters" class="btn" type="button">章序重排</button>
+          <button id="btnDraftSnapshots" class="btn" type="button">草稿快照</button>
           <button id="btnOutlineCompare" class="btn" type="button">
             大纲对照${(p.outlineComparison?.missingCount || 0) + (p.outlineComparison?.warningCount || 0) > 0 ? ` (${(p.outlineComparison?.missingCount || 0) + (p.outlineComparison?.warningCount || 0)})` : ''}
           </button>
@@ -228,6 +231,8 @@ export function renderChaptersTab() {
   });
 
   document.getElementById('btnNewChapter')?.addEventListener('click', () => openNewChapterModal(p));
+  document.getElementById('btnReorderChapters')?.addEventListener('click', () => openReorderChaptersModal(p));
+  document.getElementById('btnDraftSnapshots')?.addEventListener('click', () => openDraftSnapshotsModal(p));
   document.getElementById('btnOutlineCompare')?.addEventListener('click', () => openOutlineComparisonModal(p));
   root.querySelectorAll<HTMLButtonElement>('[data-rename-idx]').forEach((btn) => {
     btn.addEventListener('click', () => {
