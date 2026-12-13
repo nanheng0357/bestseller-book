@@ -2,10 +2,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
-import { spawn as spawn4 } from "node:child_process";
-import crypto from "node:crypto";
-import fs6 from "node:fs/promises";
-import path6 from "node:path";
+import { spawn as spawn5 } from "node:child_process";
+import crypto2 from "node:crypto";
+import fs7 from "node:fs/promises";
+import path7 from "node:path";
 import { z } from "zod";
 
 // src/server/context.ts
@@ -703,6 +703,9 @@ async function syncBookSourceFrontMatter(projectDir, bookSourcePath, updates) {
   if (updates.author !== void 0 && updates.author.trim()) {
     upsert("author", updates.author);
   }
+  if (updates.visualTheme !== void 0) {
+    upsert("theme", updates.visualTheme);
+  }
   if (updates.cover !== void 0) {
     upsert("cover", updates.cover ? toPortableBookSourcePath(projectDir, updates.cover) : "", true);
   }
@@ -843,6 +846,111 @@ async function summarizeRoster(filePath) {
   }
   return { exists: true, total: lines.length, publicCase, masked, fictional, pending };
 }
+function parseTargetCharsHint(text) {
+  const mWan = text.match(/(?:约|目标|预计|篇幅)?\s*(\d+(?:\.\d+)?)\s*(?:-|~|–|至)?\s*(\d+(?:\.\d+)?)?\s*万字/);
+  if (mWan) {
+    const a = Number(mWan[1]);
+    const b = mWan[2] ? Number(mWan[2]) : a;
+    return Math.round((a + b) / 2 * 1e4);
+  }
+  const mK = text.match(/(?:约|目标|预计|篇幅)?\s*(\d+(?:\.\d+)?)\s*[kK]\s*字?/);
+  if (mK) {
+    return Math.round(Number(mK[1]) * 1e3);
+  }
+  const mZi = text.match(/(?:约|目标|预计|篇幅)?\s*(\d{3,5})\s*(?:-|~|–|至)?\s*(\d{3,5})?\s*字/);
+  if (mZi) {
+    const a = Number(mZi[1]);
+    const b = mZi[2] ? Number(mZi[2]) : a;
+    if (a >= 300) return Math.round((a + b) / 2);
+  }
+  return void 0;
+}
+function normalizeChapterHeadingKey(s) {
+  return s.replace(/^#+\s*/, "").replace(/^[第\s]*\d+\s*[章讲课节回][：:\s.-]*/, "").replace(/^(?:序言?|自序|前言|引言|导言|后记|结语|尾声|附录)[：:\s.-]*/, "").replace(/[（(\[【][^）)\]】]*(?:字|万|k)[^）)\]】]*[）)\]】]/gi, "").replace(/[^\p{Script=Han}a-zA-Z0-9]+/gu, "").toLowerCase();
+}
+async function parseOutlineComparison(projectDir, rootFiles, chapters) {
+  const outlineName = rootFiles.find((f) => /^(?:outline\.md|目录与大纲\.md|大纲\.md)$/i.test(f)) || rootFiles.find((f) => /大纲|outline/i.test(f) && /\.(md|txt)$/i.test(f));
+  if (!outlineName) {
+    return { hasOutline: false, totalPlanned: 0, matchedCount: 0, missingCount: 0, warningCount: 0, items: [] };
+  }
+  const outlinePath = path4.join(projectDir, outlineName);
+  const raw = await fs4.readFile(outlinePath, "utf8").catch(() => "");
+  if (!raw.trim()) {
+    return { outlinePath, hasOutline: false, totalPlanned: 0, matchedCount: 0, missingCount: 0, warningCount: 0, items: [] };
+  }
+  const lines = raw.split(/\r?\n/);
+  const rawPlans = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || /^#+\s*(?:目录|全书大纲|出版|定位|核心卖点|分部|第[一二三四五六七八九十\d]+编|第[一二三四五六七八九十\d]+部)\b/i.test(line)) {
+      continue;
+    }
+    const clean = line.replace(/^#{1,4}\s+/, "").replace(/^[-*]\s+/, "").trim();
+    const isChapterLine = /^#{2,4}\s+(?:第\s*\d+\s*[章讲课节]|序言?|自序|前言|引言|后记|结语|尾声|Chapter\s+\d+)/i.test(line) || /^(?:第\s*\d+\s*[章讲课节]|Chapter\s+\d+)[：:\s]/i.test(clean) || /^(?:序言?|自序|前言|引言|后记|结语|尾声)(?:[：:\s（(]|$)/.test(clean);
+    if (!isChapterLine) continue;
+    let targetChars = parseTargetCharsHint(clean);
+    if (!targetChars && i + 1 < lines.length) {
+      const nextLine = lines[i + 1].trim();
+      if (!/^#{1,4}\s+/.test(nextLine)) {
+        targetChars = parseTargetCharsHint(nextLine);
+      }
+    }
+    const numMatch = clean.match(/第\s*(\d+)\s*[章讲课节]|Chapter\s+(\d+)/i);
+    const chapterNum = numMatch ? Number(numMatch[1] || numMatch[2]) : void 0;
+    const isPreface = /^(?:序言?|自序|前言|引言)/.test(clean);
+    const isEpilogue = /^(?:后记|结语|尾声)/.test(clean);
+    const displayTitle = clean.replace(/[（(\[【]\s*(?:约|目标|预计|篇幅)?\s*\d+[^）)\]】]*字[^）)\]】]*[）)\]】]/g, "").trim();
+    if (!displayTitle) continue;
+    rawPlans.push({ chapterTitle: displayTitle, targetChars, chapterNum, isPreface, isEpilogue });
+  }
+  const usedFiles = /* @__PURE__ */ new Set();
+  const items = rawPlans.map((plan) => {
+    const planKey = normalizeChapterHeadingKey(plan.chapterTitle);
+    let matched;
+    matched = chapters.find((c) => {
+      if (usedFiles.has(c.file)) return false;
+      const sem = getChapterSemanticKey(c.file);
+      if (plan.isPreface && sem === "preface") return true;
+      if (plan.isEpilogue && sem === "epilogue") return true;
+      if (plan.chapterNum && sem === `ch:${plan.chapterNum}`) return true;
+      return false;
+    });
+    if (!matched && planKey.length >= 2) {
+      matched = chapters.find((c) => {
+        if (usedFiles.has(c.file)) return false;
+        const cKey = normalizeChapterHeadingKey(c.title);
+        return cKey && (cKey.includes(planKey) || planKey.includes(cKey));
+      });
+    }
+    if (matched) usedFiles.add(matched.file);
+    const actualChars = matched ? matched.chars : 0;
+    let status = matched ? "matched" : "missing";
+    let diffRatio;
+    if (matched && plan.targetChars && plan.targetChars > 0) {
+      diffRatio = Number((actualChars / plan.targetChars).toFixed(2));
+      if (diffRatio < 0.7) status = "under";
+      else if (diffRatio > 1.3) status = "over";
+    }
+    return {
+      chapterTitle: plan.chapterTitle,
+      targetChars: plan.targetChars,
+      matchedFile: matched?.file,
+      matchedTitle: matched?.title,
+      actualChars,
+      status,
+      diffRatio
+    };
+  });
+  return {
+    outlinePath,
+    hasOutline: true,
+    totalPlanned: items.length,
+    matchedCount: items.filter((it) => it.status !== "missing").length,
+    missingCount: items.filter((it) => it.status === "missing").length,
+    warningCount: items.filter((it) => it.status === "under" || it.status === "over").length,
+    items
+  };
+}
 async function buildProjectOverview(projectDir) {
   const resolved = path4.resolve(projectDir);
   if (!await isDir(resolved)) {
@@ -975,6 +1083,7 @@ async function buildProjectOverview(projectDir) {
   };
   const bookMeta = await loadBookMeta(resolved);
   const namingCandidates = await parseNamingCandidates(resolved, rootFiles);
+  const outlineComparison = await parseOutlineComparison(resolved, rootFiles, chapters);
   return {
     projectDir: resolved,
     projectName: bookMeta.title ? bookMeta.subtitle ? `\u300A${bookMeta.title}\uFF1A${bookMeta.subtitle}\u300B` : `\u300A${bookMeta.title}\u300B` : statusParsed.project || path4.basename(resolved),
@@ -982,6 +1091,7 @@ async function buildProjectOverview(projectDir) {
     lockedVersion,
     bookMeta,
     namingCandidates,
+    outlineComparison,
     status: {
       exists: Boolean(statusRaw),
       path: statusPath,
@@ -1240,10 +1350,14 @@ async function buildDeliverable(params) {
   });
   const flyleafCaption = (params.flyleafCaption || "").trim();
   const prevMeta = await loadBookMeta(resolved);
+  const presetToVisual = (p) => p === "business" || p === "warm" || p === "magazine" ? p : "copper";
+  const effectiveVisualTheme = params.visualTheme ?? (params.htmlPreset ? presetToVisual(params.htmlPreset) : void 0) ?? prevMeta.visualTheme ?? "copper";
+  const effectiveHtmlPreset = params.htmlPreset || (effectiveVisualTheme === "copper" ? "song" : effectiveVisualTheme);
   await saveBookMeta(resolved, {
     author: params.author ?? prevMeta.author,
     flyleafImage: flyleafPath,
-    flyleafCaption
+    flyleafCaption,
+    visualTheme: effectiveVisualTheme
   });
   const steps = [];
   async function runStep(stepName, scriptPath, args, outputPath) {
@@ -1277,7 +1391,7 @@ async function buildDeliverable(params) {
   const want = (t) => params.target === "all" || params.target === t;
   if (want("docx")) {
     const outDocx = path5.join(resolved, `${safePrefix}.docx`);
-    const args = ["--dir", "drafts/", "--title", params.title, "--output", outDocx];
+    const args = ["--dir", "drafts/", "--title", params.title, "--theme", effectiveVisualTheme, "--output", outDocx];
     if (params.subtitle) args.push("--subtitle", params.subtitle);
     if (params.author) args.push("--author", params.author);
     if (coverPath) args.push("--cover", coverPath);
@@ -1310,7 +1424,7 @@ async function buildDeliverable(params) {
       "--output",
       outHtml,
       "--preset",
-      params.htmlPreset || "song"
+      effectiveHtmlPreset
     ];
     if (params.subtitle) args.push("--subtitle", params.subtitle);
     if (params.author) args.push("--author", params.author);
@@ -1328,7 +1442,7 @@ async function buildDeliverable(params) {
     const pdfMdPath = path5.join(resolved, "book_source.md");
     let mdReady = await exists(pdfMdPath);
     if (!mdReady || params.regenPdfMd) {
-      const mdArgs = ["--dir", "drafts/", "--title", params.title, "--output", pdfMdPath];
+      const mdArgs = ["--dir", "drafts/", "--title", params.title, "--theme", effectiveVisualTheme, "--output", pdfMdPath];
       if (params.subtitle) mdArgs.push("--subtitle", params.subtitle);
       if (params.author) mdArgs.push("--author", params.author);
       if (params.slug) mdArgs.push("--slug", params.slug);
@@ -1350,7 +1464,8 @@ async function buildDeliverable(params) {
         author: params.author,
         cover: coverPath,
         flyleafImage: flyleafPath,
-        flyleafCaption
+        flyleafCaption,
+        visualTheme: effectiveVisualTheme
       });
     }
     if (mdReady) {
@@ -1505,6 +1620,391 @@ async function runCheckScript(params) {
   };
 }
 
+// src/server/p3tools.ts
+import { spawn as spawn4 } from "node:child_process";
+import crypto from "node:crypto";
+import fs6 from "node:fs/promises";
+import path6 from "node:path";
+var MAX_HTML_PREVIEW_BYTES = 25 * 1024 * 1024;
+async function readHtmlPreview(projectDir, targetPath) {
+  const safePath = assertInsideProject(projectDir, targetPath);
+  if (!/\.(?:html|htm)$/i.test(safePath)) {
+    throw new Error("\u4EC5\u652F\u6301\u9884\u89C8 .html / .htm \u7535\u5B50\u4E66\u6587\u4EF6");
+  }
+  const st = await fs6.stat(safePath);
+  if (st.size > MAX_HTML_PREVIEW_BYTES) {
+    throw new Error(`HTML \u6587\u4EF6\u8D85\u8FC7 25 MB \u8BD5\u8BFB\u4E0A\u9650\uFF08\u5F53\u524D ${(st.size / 1024 / 1024).toFixed(1)} MB\uFF09`);
+  }
+  const content = await fs6.readFile(safePath, "utf8");
+  return {
+    path: safePath,
+    fileName: path6.basename(safePath),
+    sizeBytes: st.size,
+    content
+  };
+}
+function getBackupFilePath(projectDir) {
+  const hash = crypto.createHash("sha1").update(path6.resolve(projectDir)).digest("hex").slice(0, 12);
+  return path6.join(DATA_DIR, `replace-backup-${hash}.json`);
+}
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function compileRuleRegex(rule) {
+  const flags = rule.caseSensitive ? "g" : "gi";
+  const source = rule.isRegex ? rule.pattern : escapeRegExp(rule.pattern);
+  const re = new RegExp(source, flags);
+  if (re.test("")) {
+    throw new Error(`\u66FF\u6362\u8868\u8FBE\u5F0F\u4E0D\u53EF\u5339\u914D\u7A7A\u5B57\u7B26\u4E32: ${rule.pattern}`);
+  }
+  re.lastIndex = 0;
+  return re;
+}
+async function previewGlobalReplace(params) {
+  const resolved = path6.resolve(params.projectDir);
+  const draftsDir = path6.join(resolved, "drafts");
+  if (!await isDir(draftsDir)) {
+    throw new Error(`\u672A\u627E\u5230 drafts/ \u76EE\u5F55: ${draftsDir}`);
+  }
+  const rules = [];
+  if (params.mode === "terms") {
+    const terms = await parseTermsFile(path6.join(resolved, "terms.txt"));
+    const rawRules = [];
+    for (const t of terms) {
+      const aliases = t.aliases.split(/[,，、;；]/).map((a) => a.trim()).filter((a) => a.length > 0 && a !== t.standard);
+      for (const alias of aliases) {
+        rawRules.push({
+          pattern: alias,
+          replacement: t.standard,
+          isRegex: false,
+          caseSensitive: true,
+          label: `${alias} \u2192 ${t.standard}`
+        });
+      }
+    }
+    rawRules.sort((a, b) => b.pattern.length - a.pattern.length);
+    rules.push(...rawRules);
+  } else {
+    const pat = params.searchPattern || "";
+    if (!pat.trim()) {
+      throw new Error("\u8BF7\u586B\u5199\u8981\u67E5\u627E\u7684\u5173\u952E\u8BCD\u6216\u6B63\u5219\u8868\u8FBE\u5F0F");
+    }
+    rules.push({
+      pattern: pat,
+      replacement: params.replaceText ?? "",
+      isRegex: Boolean(params.isRegex),
+      caseSensitive: Boolean(params.caseSensitive),
+      label: `${pat} \u2192 ${params.replaceText ?? ""}`
+    });
+  }
+  const compiled = rules.map((r) => ({ rule: r, regex: compileRuleRegex(r) }));
+  const files = (await fs6.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
+  const matches = [];
+  const affectedFiles = /* @__PURE__ */ new Set();
+  const MAX_MATCHES = 300;
+  for (const file of files) {
+    const filePath = path6.join(draftsDir, file);
+    const content = await fs6.readFile(filePath, "utf8");
+    const lines = content.split(/\r?\n/);
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      let nextLine = line;
+      let hitRuleLabel;
+      let hitText = "";
+      let hitRepl = "";
+      if (params.mode === "terms") {
+        let changed = false;
+        const labels = [];
+        for (const { rule, regex } of compiled) {
+          regex.lastIndex = 0;
+          if (!regex.test(nextLine)) continue;
+          const std = rule.replacement;
+          const isSubOfStd = std.includes(rule.pattern);
+          regex.lastIndex = 0;
+          let lineChangedByThisRule = false;
+          nextLine = nextLine.replace(regex, (m, ...args) => {
+            const offset = args[args.length - 2];
+            if (isSubOfStd) {
+              const ctxStart = Math.max(0, offset - std.length);
+              const ctxEnd = Math.min(nextLine.length, offset + m.length + std.length);
+              const slice = nextLine.slice(ctxStart, ctxEnd);
+              if (slice.includes(std)) {
+                return m;
+              }
+            }
+            lineChangedByThisRule = true;
+            if (!hitText) {
+              hitText = m;
+              hitRepl = rule.replacement;
+            }
+            return rule.replacement;
+          });
+          if (lineChangedByThisRule) {
+            changed = true;
+            labels.push(rule.label);
+          }
+        }
+        if (changed && nextLine !== line) {
+          hitRuleLabel = labels.join("\uFF1B");
+        }
+      } else {
+        const { rule, regex } = compiled[0];
+        regex.lastIndex = 0;
+        if (regex.test(line)) {
+          regex.lastIndex = 0;
+          nextLine = line.replace(regex, (m) => {
+            if (!hitText) {
+              hitText = m;
+              hitRepl = rule.replacement;
+            }
+            return rule.replacement;
+          });
+          if (nextLine !== line) {
+            hitRuleLabel = rule.label;
+          }
+        }
+      }
+      if (nextLine !== line) {
+        affectedFiles.add(file);
+        if (matches.length < MAX_MATCHES) {
+          matches.push({
+            id: `${file}:${li + 1}`,
+            file,
+            path: filePath,
+            lineNo: li + 1,
+            beforeLine: line,
+            afterLine: nextLine,
+            matchedText: hitText,
+            replacement: hitRepl,
+            ruleLabel: hitRuleLabel
+          });
+        }
+      }
+    }
+  }
+  const backupPath = getBackupFilePath(resolved);
+  return {
+    mode: params.mode,
+    ruleCount: rules.length,
+    rulesSummary: rules.slice(0, 20).map((r) => r.label),
+    totalMatches: matches.length,
+    truncated: matches.length >= MAX_MATCHES,
+    filesAffected: affectedFiles.size,
+    hasUndoBackup: await exists(backupPath),
+    matches
+  };
+}
+async function applyGlobalReplace(params) {
+  const resolved = path6.resolve(params.projectDir);
+  if (!Array.isArray(params.edits) || params.edits.length === 0) {
+    throw new Error("\u6CA1\u6709\u5F85\u5E94\u7528\u7684\u66FF\u6362\u6761\u76EE");
+  }
+  const byFile = /* @__PURE__ */ new Map();
+  for (const ed of params.edits) {
+    const draftsPath = path6.join("drafts", path6.basename(ed.file));
+    const safePath = assertInsideProject(resolved, draftsPath);
+    if (!byFile.has(safePath)) byFile.set(safePath, []);
+    byFile.get(safePath).push(ed);
+  }
+  await fs6.mkdir(DATA_DIR, { recursive: true });
+  const backupFiles = [];
+  const nextWrites = [];
+  for (const [filePath, fileEdits] of byFile.entries()) {
+    const raw = await fs6.readFile(filePath, "utf8");
+    const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+    const lines = raw.split(/\r?\n/);
+    let replacedLines = 0;
+    for (const ed of fileEdits) {
+      const idx = ed.lineNo - 1;
+      if (idx >= 0 && idx < lines.length && lines[idx] === ed.beforeLine && ed.afterLine !== ed.beforeLine) {
+        lines[idx] = ed.afterLine;
+        replacedLines++;
+      }
+    }
+    if (replacedLines > 0) {
+      backupFiles.push({ path: filePath, content: raw });
+      nextWrites.push({ path: filePath, content: lines.join(eol), replacedLines });
+    }
+  }
+  if (nextWrites.length === 0) {
+    return { updatedFiles: 0, replacedCount: 0, backupCreatedAt: null, message: "\u6587\u4EF6\u5185\u5BB9\u5DF2\u53D8\u5316\u6216\u65E0\u9700\u66F4\u65B0" };
+  }
+  const backupCreatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  await fs6.writeFile(
+    getBackupFilePath(resolved),
+    JSON.stringify({ projectDir: resolved, createdAt: backupCreatedAt, files: backupFiles }, null, 2),
+    "utf8"
+  );
+  let replacedCount = 0;
+  for (const w of nextWrites) {
+    await fs6.writeFile(w.path, w.content, "utf8");
+    replacedCount += w.replacedLines;
+  }
+  return {
+    updatedFiles: nextWrites.length,
+    replacedCount,
+    backupCreatedAt,
+    files: nextWrites.map((w) => path6.basename(w.path))
+  };
+}
+async function undoGlobalReplace(projectDir) {
+  const resolved = path6.resolve(projectDir);
+  const backupPath = getBackupFilePath(resolved);
+  if (!await exists(backupPath)) {
+    throw new Error("\u5F53\u524D\u9879\u76EE\u6CA1\u6709\u53EF\u64A4\u56DE\u7684\u6279\u91CF\u66FF\u6362\u8BB0\u5F55");
+  }
+  const raw = await fs6.readFile(backupPath, "utf8");
+  const parsed = JSON.parse(raw);
+  const restored = [];
+  for (const f of parsed.files || []) {
+    const safePath = assertInsideProject(resolved, f.path);
+    await fs6.writeFile(safePath, f.content, "utf8");
+    restored.push(path6.basename(safePath));
+  }
+  await fs6.unlink(backupPath).catch(() => void 0);
+  return {
+    restoredFiles: restored.length,
+    files: restored,
+    backupCreatedAt: parsed.createdAt
+  };
+}
+function extractMarkdownSection(raw, headingRegex) {
+  const lines = raw.split(/\r?\n/);
+  let capturing = false;
+  const buf = [];
+  for (const line of lines) {
+    if (/^#{1,3}\s+/.test(line)) {
+      if (capturing) break;
+      if (headingRegex.test(line)) {
+        capturing = true;
+      }
+      continue;
+    }
+    if (capturing) buf.push(line);
+  }
+  return buf.join("\n").trim();
+}
+async function readBlurbPackage(projectDir) {
+  const resolved = path6.resolve(projectDir);
+  const blurbPath = path6.join(resolved, "blurb.md");
+  if (!await exists(blurbPath)) {
+    return {
+      blurb200: "",
+      blurb50: "",
+      authorBio100: "",
+      rawMarkdown: "",
+      path: blurbPath,
+      exists: false
+    };
+  }
+  const rawMarkdown = await fs6.readFile(blurbPath, "utf8");
+  return {
+    blurb200: extractMarkdownSection(rawMarkdown, /内容简介.*200|200\s*字版|长简介/),
+    blurb50: extractMarkdownSection(rawMarkdown, /内容简介.*50|50\s*字版|一句话|短简介/),
+    authorBio100: extractMarkdownSection(rawMarkdown, /作者简介/),
+    rawMarkdown,
+    path: blurbPath,
+    exists: true
+  };
+}
+async function saveBlurbPackage(params) {
+  const resolved = path6.resolve(params.projectDir);
+  const blurbPath = path6.join(resolved, "blurb.md");
+  const b200 = (params.blurb200 || "").trim();
+  const b50 = (params.blurb50 || "").trim();
+  const bio = (params.authorBio100 || "").trim();
+  const rawMarkdown = [
+    "# \u56FE\u4E66\u914D\u5957\u7B80\u4ECB\uFF08blurb\uFF09",
+    "",
+    "## \u5185\u5BB9\u7B80\u4ECB\uFF08200 \u5B57\u7248\uFF09",
+    "",
+    b200 || "\uFF08\u5F85\u8865\u5145 150\u2013250 \u5B57\u5185\u5BB9\u7B80\u4ECB\uFF09",
+    "",
+    "## \u5185\u5BB9\u7B80\u4ECB\uFF0850 \u5B57\u7248\uFF09",
+    "",
+    b50 || "\uFF08\u5F85\u8865\u5145 50 \u5B57\u5185\u6838\u5FC3\u7B80\u4ECB\uFF09",
+    "",
+    "## \u4F5C\u8005\u7B80\u4ECB\uFF08100 \u5B57\u5185\uFF09",
+    "",
+    bio || "\uFF08\u5F85\u8865\u5145 100 \u5B57\u5185\u4F5C\u8005\u7B80\u4ECB\uFF09",
+    ""
+  ].join("\n");
+  await fs6.writeFile(blurbPath, rawMarkdown, "utf8");
+  return {
+    blurb200: b200,
+    blurb50: b50,
+    authorBio100: bio,
+    rawMarkdown,
+    path: blurbPath,
+    exists: true
+  };
+}
+async function exportProjectArchive(projectDir, filePrefix) {
+  const resolved = path6.resolve(projectDir);
+  const meta = await loadBookMeta(resolved);
+  const rawPrefix = (filePrefix || meta.title || path6.basename(resolved)).replace(/[\\/:*?"<>|]/g, "").trim() || "book";
+  const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10).replace(/-/g, "");
+  const archiveName = `${rawPrefix}-archive-${today}.zip`;
+  const archivePath = assertInsideProject(resolved, archiveName);
+  const pyCode = [
+    "import json, os, sys, zipfile",
+    "payload = json.loads(sys.stdin.read())",
+    'root = payload["root"]',
+    'out_zip = payload["out_zip"]',
+    'exts = (".docx", ".epub", ".html", ".pdf", ".md", ".txt", ".json")',
+    'include_dirs = ("drafts", "briefs", "exports", "references")',
+    "added = 0",
+    'with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:',
+    "    for name in sorted(os.listdir(root)):",
+    "        fp = os.path.join(root, name)",
+    "        if os.path.isfile(fp) and os.path.abspath(fp) != os.path.abspath(out_zip) and name.lower().endswith(exts):",
+    "            zf.write(fp, name)",
+    "            added += 1",
+    "    for dname in include_dirs:",
+    "        dp = os.path.join(root, dname)",
+    "        if not os.path.isdir(dp):",
+    "            continue",
+    "        for cur_root, _, files in os.walk(dp):",
+    "            for fn in sorted(files):",
+    "                fp = os.path.join(cur_root, fn)",
+    "                rel = os.path.relpath(fp, root)",
+    "                zf.write(fp, rel)",
+    "                added += 1",
+    'print(json.dumps({"added": added, "sizeBytes": os.path.getsize(out_zip)}))'
+  ].join("\n");
+  const pyCmd = await resolvePythonCommand();
+  const res = await new Promise((resolve) => {
+    const child = spawn4(pyCmd, ["-c", pyCode], {
+      cwd: resolved,
+      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+      windowsHide: true
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (c) => {
+      stdout += c.toString("utf8");
+    });
+    child.stderr.on("data", (c) => {
+      stderr += c.toString("utf8");
+    });
+    child.on("error", (err) => resolve({ code: 1, stdout: "", stderr: String(err) }));
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.stdin.write(JSON.stringify({ root: resolved, out_zip: archivePath }));
+    child.stdin.end();
+  });
+  if (res.code !== 0) {
+    throw new Error(`\u6253\u5305\u5F52\u6863\u5931\u8D25: ${res.stderr || res.stdout || "\u672A\u77E5\u9519\u8BEF"}`);
+  }
+  const parsed = JSON.parse(res.stdout.trim());
+  return {
+    ok: true,
+    archivePath,
+    fileName: archiveName,
+    fileCount: parsed.added,
+    sizeBytes: parsed.sizeBytes
+  };
+}
+
 // src/server.ts
 var server = new McpServer({
   name: "bestseller-book-studio",
@@ -1564,7 +2064,7 @@ registerAppTool(
     const isFreshEmpty = Boolean(recent.freshStart && !project_dir);
     const discovered = isFreshEmpty ? [] : await scanProjects(workspace_dirs ?? []);
     let activeVersion = version ?? recent.preferredVersion ?? "v2";
-    let targetDir = project_dir ? path6.resolve(project_dir) : void 0;
+    let targetDir = project_dir ? path7.resolve(project_dir) : void 0;
     if (!isFreshEmpty && !targetDir && recent.lastProjectDir && await isBookProjectDir(recent.lastProjectDir)) {
       targetDir = recent.lastProjectDir;
     }
@@ -1768,6 +2268,7 @@ server.registerTool(
       slug: z.string().optional(),
       file_prefix: z.string().optional(),
       html_preset: z.enum(["song", "magazine", "business", "warm"]).optional(),
+      visual_theme: z.enum(["copper", "business", "warm", "magazine"]).optional(),
       page_size: z.enum(["a4", "b5", "16k"]).optional(),
       cover: z.string().optional(),
       flyleaf_image: z.string().optional(),
@@ -1794,6 +2295,7 @@ server.registerTool(
       slug: args.slug,
       filePrefix: args.file_prefix,
       htmlPreset: args.html_preset,
+      visualTheme: args.visual_theme,
       pageSize: args.page_size,
       cover: args.cover,
       flyleafImage: args.flyleaf_image,
@@ -1851,12 +2353,12 @@ server.registerTool(
     if (!cleanName || /[\\/:*?"<>|]/.test(cleanName) || cleanName === "." || cleanName === "..") {
       throw new Error(`\u6587\u4EF6\u5939\u540D\u79F0\u4E0D\u5408\u6CD5: ${folder_name}`);
     }
-    const parentResolved = path6.resolve(parent_dir);
+    const parentResolved = path7.resolve(parent_dir);
     if (!await isDir(parentResolved)) {
       throw new Error(`\u7236\u76EE\u5F55\u4E0D\u5B58\u5728: ${parentResolved}`);
     }
-    const targetPath = path6.join(parentResolved, cleanName);
-    await fs6.mkdir(targetPath, { recursive: true });
+    const targetPath = path7.join(parentResolved, cleanName);
+    await fs7.mkdir(targetPath, { recursive: true });
     const info = await listDirInfo(targetPath);
     return {
       content: [{ type: "text", text: `\u5DF2\u65B0\u5EFA\u6587\u4EF6\u5939 ${targetPath}` }],
@@ -1886,12 +2388,12 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async (args) => {
-    const resolved = path6.resolve(args.project_dir);
-    if (await exists(path6.join(resolved, "STATUS.md")) || await exists(path6.join(resolved, "drafts"))) {
+    const resolved = path7.resolve(args.project_dir);
+    if (await exists(path7.join(resolved, "STATUS.md")) || await exists(path7.join(resolved, "drafts"))) {
       throw new Error(`\u76EE\u6807\u76EE\u5F55\u5DF2\u5305\u542B\u4E66\u7C4D\u9879\u76EE\u6587\u4EF6\uFF08STATUS.md \u6216 drafts/\uFF09\uFF0C\u8BF7\u6362\u4E00\u4E2A\u76EE\u5F55\u540D\uFF1A${resolved}`);
     }
-    await fs6.mkdir(path6.join(resolved, "drafts", "figs"), { recursive: true });
-    await fs6.mkdir(path6.join(resolved, "briefs"), { recursive: true });
+    await fs7.mkdir(path7.join(resolved, "drafts", "figs"), { recursive: true });
+    await fs7.mkdir(path7.join(resolved, "briefs"), { recursive: true });
     const briefClean = args.brief.trim();
     const authorClean = (args.author || "").trim();
     const flyleafCaptionClean = (args.flyleaf_caption || "").trim();
@@ -1900,8 +2402,8 @@ server.registerTool(
       imageBase64: args.flyleaf_image_base64,
       imageName: args.flyleaf_image_name
     });
-    const flyleafRel = flyleafSavedPath ? path6.relative(resolved, flyleafSavedPath).replace(/\\/g, "/") : "";
-    const inferredTitle = args.title?.trim() || briefClean.split(/[。！？\n]/)[0].trim().slice(0, 24) || path6.basename(resolved);
+    const flyleafRel = flyleafSavedPath ? path7.relative(resolved, flyleafSavedPath).replace(/\\/g, "/") : "";
+    const inferredTitle = args.title?.trim() || briefClean.split(/[。！？\n]/)[0].trim().slice(0, 24) || path7.basename(resolved);
     const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
     const statusLines = [
       `# \u9879\u76EE\u72B6\u6001\uFF08STATUS.md\uFF09`,
@@ -1943,17 +2445,17 @@ server.registerTool(
       ``
     );
     const topicMd = topicLines.join("\n");
-    await fs6.writeFile(path6.join(resolved, "STATUS.md"), statusMd, "utf8");
-    await fs6.writeFile(path6.join(resolved, "topic-brief.md"), topicMd, "utf8");
+    await fs7.writeFile(path7.join(resolved, "STATUS.md"), statusMd, "utf8");
+    await fs7.writeFile(path7.join(resolved, "topic-brief.md"), topicMd, "utf8");
     await saveBookMeta(resolved, {
       author: authorClean,
       flyleafImage: flyleafSavedPath,
       flyleafCaption: flyleafCaptionClean
     });
-    await fs6.writeFile(path6.join(resolved, "sources.txt"), "# \u6765\u6E90\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1AS001 | \u4E8B\u5B9E\u9648\u8FF0 | \u6765\u6E90 | \u5DF2\u6838\u5B9E/\u5F85\u6838\u5B9E/\u65E0\u6CD5\u6838\u5B9E\uFF09\n", "utf8");
-    await fs6.writeFile(path6.join(resolved, "roster.txt"), "# \u4EBA\u7269/\u6848\u4F8B\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1A\u540D\u5B57 | \u9996\u6B21\u51FA\u73B0\u7AE0\u8282 | \u8131\u654F\u72B6\u6001 | \u5907\u6CE8\uFF09\n", "utf8");
-    await fs6.writeFile(path6.join(resolved, "terms.txt"), "# \u672F\u8BED\u53E3\u5F84\u8868\uFF08\u683C\u5F0F\uFF1A\u6807\u51C6\u8BCD=\u522B\u540D1,\u522B\u540D2\uFF09\n", "utf8");
-    await fs6.writeFile(path6.join(resolved, "banned.txt"), "# \u7981\u7528\u8BCD\u8868\uFF08\u6BCF\u884C\u4E00\u4E2A\uFF0Cre: \u5F00\u5934\u4E3A\u6B63\u5219\uFF09\n", "utf8");
+    await fs7.writeFile(path7.join(resolved, "sources.txt"), "# \u6765\u6E90\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1AS001 | \u4E8B\u5B9E\u9648\u8FF0 | \u6765\u6E90 | \u5DF2\u6838\u5B9E/\u5F85\u6838\u5B9E/\u65E0\u6CD5\u6838\u5B9E\uFF09\n", "utf8");
+    await fs7.writeFile(path7.join(resolved, "roster.txt"), "# \u4EBA\u7269/\u6848\u4F8B\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1A\u540D\u5B57 | \u9996\u6B21\u51FA\u73B0\u7AE0\u8282 | \u8131\u654F\u72B6\u6001 | \u5907\u6CE8\uFF09\n", "utf8");
+    await fs7.writeFile(path7.join(resolved, "terms.txt"), "# \u672F\u8BED\u53E3\u5F84\u8868\uFF08\u683C\u5F0F\uFF1A\u6807\u51C6\u8BCD=\u522B\u540D1,\u522B\u540D2\uFF09\n", "utf8");
+    await fs7.writeFile(path7.join(resolved, "banned.txt"), "# \u7981\u7528\u8BCD\u8868\uFF08\u6BCF\u884C\u4E00\u4E2A\uFF0Cre: \u5F00\u5934\u4E3A\u6B63\u5219\uFF09\n", "utf8");
     await saveRecentProject(resolved, args.version);
     const overview = await buildProjectOverview(resolved);
     return {
@@ -1974,22 +2476,22 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, file_path }) => {
-    const resolvedRoot = path6.resolve(project_dir);
+    const resolvedRoot = path7.resolve(project_dir);
     const target = assertInsideProject(resolvedRoot, file_path);
     const fileExists = await exists(target);
     let content = "";
     if (fileExists) {
-      const st = await fs6.stat(target);
+      const st = await fs7.stat(target);
       if (st.size > 1024 * 1024) {
         throw new Error(`\u6587\u4EF6\u8D85\u8FC7 1 MB\uFF0C\u8BF7\u5728\u5916\u90E8\u7F16\u8F91\u5668\u4E2D\u6253\u5F00\uFF1A${target}`);
       }
-      content = await fs6.readFile(target, "utf8");
+      content = await fs7.readFile(target, "utf8");
     }
     return {
-      content: [{ type: "text", text: `\u5DF2\u8BFB\u53D6 ${path6.relative(resolvedRoot, target)}` }],
+      content: [{ type: "text", text: `\u5DF2\u8BFB\u53D6 ${path7.relative(resolvedRoot, target)}` }],
       structuredContent: {
         filePath: target,
-        relPath: path6.relative(resolvedRoot, target).replace(/\\/g, "/"),
+        relPath: path7.relative(resolvedRoot, target).replace(/\\/g, "/"),
         exists: fileExists,
         content
       }
@@ -2009,16 +2511,16 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, file_path, content }) => {
-    const resolvedRoot = path6.resolve(project_dir);
+    const resolvedRoot = path7.resolve(project_dir);
     const target = assertInsideProject(resolvedRoot, file_path);
-    await fs6.mkdir(path6.dirname(target), { recursive: true });
-    await fs6.writeFile(target, content, "utf8");
+    await fs7.mkdir(path7.dirname(target), { recursive: true });
+    await fs7.writeFile(target, content, "utf8");
     return {
-      content: [{ type: "text", text: `\u5DF2\u4FDD\u5B58 ${path6.relative(resolvedRoot, target)}` }],
+      content: [{ type: "text", text: `\u5DF2\u4FDD\u5B58 ${path7.relative(resolvedRoot, target)}` }],
       structuredContent: {
         saved: true,
         filePath: target,
-        relPath: path6.relative(resolvedRoot, target).replace(/\\/g, "/")
+        relPath: path7.relative(resolvedRoot, target).replace(/\\/g, "/")
       }
     };
   }
@@ -2041,12 +2543,12 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, kind, action, line_no, col1, col2, col3, col4 }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     const fileName = kind === "sources" ? "sources.txt" : "roster.txt";
-    const target = path6.join(resolved, fileName);
+    const target = path7.join(resolved, fileName);
     let raw = "";
     if (await exists(target)) {
-      raw = await fs6.readFile(target, "utf8");
+      raw = await fs7.readFile(target, "utf8");
     } else {
       raw = kind === "sources" ? "# \u6765\u6E90\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1AS001 | \u4E8B\u5B9E\u9648\u8FF0 | \u6765\u6E90 | \u5DF2\u6838\u5B9E/\u5F85\u6838\u5B9E/\u65E0\u6CD5\u6838\u5B9E\uFF09\n" : "# \u4EBA\u7269/\u6848\u4F8B\u767B\u8BB0\u8868\uFF08\u683C\u5F0F\uFF1A\u540D\u5B57 | \u9996\u6B21\u51FA\u73B0\u7AE0\u8282 | \u8131\u654F\u72B6\u6001 | \u5907\u6CE8\uFF09\n";
     }
@@ -2072,7 +2574,7 @@ server.registerTool(
       while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
       lines.push(newLine, "");
     }
-    await fs6.writeFile(target, lines.join("\n"), "utf8");
+    await fs7.writeFile(target, lines.join("\n"), "utf8");
     const registries = await getProjectRegistries(resolved);
     return {
       content: [{ type: "text", text: `\u5DF2\u66F4\u65B0 ${fileName}` }],
@@ -2097,20 +2599,20 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, kind, action, line_no, col1, col2, is_regex }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     const fileMap = {
       terms: { file: "terms.txt", header: "# \u672F\u8BED\u53E3\u5F84\u8868\uFF08\u683C\u5F0F\uFF1A\u6807\u51C6\u8BCD=\u522B\u540D1,\u522B\u540D2\uFF09\n" },
       banned: { file: "banned.txt", header: "# \u7981\u7528\u8BCD\u8868\uFF08\u6BCF\u884C\u4E00\u4E2A\uFF0Cre: \u5F00\u5934\u4E3A\u6B63\u5219\uFF09\n" },
       required: { file: "required.txt", header: "# \u5FC5\u5907\u5185\u5BB9\u8868\uFF08\u683C\u5F0F\uFF1A\u89E6\u53D1 | \u5FC5\u59071,\u5FC5\u59072\uFF1B\u89E6\u53D1\u53EF\u7528 re: \u5F00\u5934\u6B63\u5219\uFF09\n" }
     };
     const meta = fileMap[kind];
-    const target = path6.join(resolved, meta.file);
-    let raw = await exists(target) ? await fs6.readFile(target, "utf8") : meta.header;
+    const target = path7.join(resolved, meta.file);
+    let raw = await exists(target) ? await fs7.readFile(target, "utf8") : meta.header;
     const lines = raw.split(/\r?\n/);
     const validatePythonRegex = async (pat) => {
       const pyCmd = await resolvePythonCommand();
       const res = await new Promise((resolve) => {
-        const child = spawn4(pyCmd, ["-c", "import re, sys; re.compile(sys.argv[1])", pat], { windowsHide: true });
+        const child = spawn5(pyCmd, ["-c", "import re, sys; re.compile(sys.argv[1])", pat], { windowsHide: true });
         let stderr = "";
         child.stderr.on("data", (c) => {
           stderr += c.toString("utf8");
@@ -2152,7 +2654,7 @@ server.registerTool(
               const addAliases = aliases.split(",").map((s) => s.trim()).filter(Boolean);
               const merged = Array.from(/* @__PURE__ */ new Set([...oldAliases, ...addAliases])).join(",");
               lines[dupIdx] = `${std}=${merged}`;
-              await fs6.writeFile(target, lines.join("\n"), "utf8");
+              await fs7.writeFile(target, lines.join("\n"), "utf8");
             }
             const registries2 = await getProjectRegistries(resolved);
             return {
@@ -2185,7 +2687,7 @@ server.registerTool(
         lines.push(formattedLine, "");
       }
     }
-    await fs6.writeFile(target, lines.join("\n"), "utf8");
+    await fs7.writeFile(target, lines.join("\n"), "utf8");
     const registries = await getProjectRegistries(resolved);
     return {
       content: [{ type: "text", text: `\u5DF2\u66F4\u65B0 ${meta.file}` }],
@@ -2206,10 +2708,10 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, kind, report }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
     const fileName = kind === "before" ? "tone-before.json" : "tone-after.json";
-    await fs6.writeFile(path6.join(resolved, fileName), JSON.stringify(report, null, 2), "utf8");
+    await fs7.writeFile(path7.join(resolved, fileName), JSON.stringify(report, null, 2), "utf8");
     const overview = await buildProjectOverview(resolved);
     return {
       content: [{ type: "text", text: `\u5DF2\u4FDD\u5B58 ${fileName}` }],
@@ -2258,25 +2760,25 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, title, author, slug, version_label }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
     const overview = await buildProjectOverview(resolved);
     const reg = await getProjectRegistries(resolved);
     const bookMeta = await loadBookMeta(resolved);
     const finalTitle = (title || reg.defaults.title || overview.projectName).replace(/^[《「]|[》」]$/g, "").trim();
     const finalAuthor = (author || reg.defaults.author || "\u533F\u540D\u4F5C\u8005").trim();
-    const finalSlug = (slug || reg.defaults.slug || path6.basename(resolved)).trim();
+    const finalSlug = (slug || reg.defaults.slug || path7.basename(resolved)).trim();
     const verLabel = (version_label || "v1.0").trim();
     const charList = overview.chapters.map((c) => c.chars);
     const minChars = charList.length > 0 ? Math.min(...charList) : 0;
     const maxChars = charList.length > 0 ? Math.max(...charList) : 0;
     const todoDetails = [];
     let partCount = 0;
-    const draftsDir = path6.join(resolved, "drafts");
+    const draftsDir = path7.join(resolved, "drafts");
     if (await isDir(draftsDir)) {
-      const files = (await fs6.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
+      const files = (await fs7.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
       for (const f of files) {
-        const txt = await fs6.readFile(path6.join(draftsDir, f), "utf8").catch(() => "");
+        const txt = await fs7.readFile(path7.join(draftsDir, f), "utf8").catch(() => "");
         const firstLine = txt.split(/\r?\n/).find((l) => l.trim()) || "";
         if (/^#*\s*第[一二三四五六七八九十0-9]+编/.test(firstLine.trim())) partCount++;
         const lines = txt.split(/\r?\n/);
@@ -2295,20 +2797,23 @@ server.registerTool(
     };
     const delivParts = overview.deliverables.filter((d) => d.exists && d.kind !== "pdf_md").map((d) => `${d.label}\uFF08\`${d.fileName}\`\uFF0C${fmtSize(d.sizeBytes)}\uFF09`);
     const htmlInfo = overview.deliverables.find((d) => d.kind === "html");
-    const htmlTitleSlug = slug || "book-" + crypto.createHash("md5").update(finalTitle, "utf8").digest("hex").slice(0, 8);
+    const htmlTitleSlug = slug || "book-" + crypto2.createHash("md5").update(finalTitle, "utf8").digest("hex").slice(0, 8);
     const storageKey = `ebook-${htmlTitleSlug}-v1`;
     const hasFlyleaf = Boolean(reg.defaults.flyleafImage || bookMeta.flyleafImage);
-    const notePath = path6.join(resolved, "\u4EA4\u4ED8\u8BF4\u660E.md");
+    const notePath = path7.join(resolved, "\u4EA4\u4ED8\u8BF4\u660E.md");
     const prevFields = {};
     if (await exists(notePath)) {
-      const oldRaw = await fs6.readFile(notePath, "utf8");
+      const oldRaw = await fs7.readFile(notePath, "utf8");
       for (const line of oldRaw.split(/\r?\n/)) {
         const m = line.match(/^[-*]\s*(出版配套包|审稿结论|变更日志|建议)[：:]\s*(.+)$/);
         if (m && m[2].trim()) prevFields[m[1]] = m[2].trim();
       }
     }
-    const blurbMatch = (await fs6.readdir(resolved).catch(() => [])).find((f) => /简介|blurb/i.test(f));
-    const reviewMatch = (await fs6.readdir(resolved).catch(() => [])).find((f) => /审稿报告|review/i.test(f));
+    const blurbMatch = (await fs7.readdir(resolved).catch(() => [])).find((f) => /^(?:blurb|简介).*\.md$/i.test(f));
+    const reviewMatch = (await fs7.readdir(resolved).catch(() => [])).find((f) => /审稿报告|review/i.test(f));
+    const blurbPkg = await readBlurbPackage(resolved).catch(() => null);
+    const hasRichBlurb = Boolean(blurbPkg?.exists && (blurbPkg.blurb200 || blurbPkg.blurb50));
+    const prevBlurbVal = prevFields["\u51FA\u7248\u914D\u5957\u5305"] && !/待补充/.test(prevFields["\u51FA\u7248\u914D\u5957\u5305"]) ? prevFields["\u51FA\u7248\u914D\u5957\u5305"] : "";
     const noteContent = [
       `# \u4EA4\u4ED8\u8BF4\u660E`,
       ``,
@@ -2317,7 +2822,7 @@ server.registerTool(
       `- \u7248\u672C\u53F7\uFF1A${verLabel}`,
       `- \u603B\u5B57\u6570\uFF1A${overview.stats.totalChars.toLocaleString("zh-CN")} \u5B57 / \u7AE0\u8282\u6570\uFF1A${overview.stats.chapterCount} \u7BC7 / \u5355\u7AE0\u5B57\u6570\u533A\u95F4\uFF1A${minChars.toLocaleString("zh-CN")}\u2013${maxChars.toLocaleString("zh-CN")} \u5B57`,
       `- \u4EA4\u4ED8\u6587\u4EF6\uFF1A${delivParts.length > 0 ? delivParts.join("\u3001") + " + \u672C\u8BF4\u660E\uFF08`\u4EA4\u4ED8\u8BF4\u660E.md`\uFF09" : "\u5C1A\u672A\u68C0\u6D4B\u5230\u5DF2\u6784\u5EFA\u4EA4\u4ED8\u4EA7\u7269\uFF0C\u8BF7\u5148\u5728 Stage 6 \u6784\u5EFA\u540E\u5237\u65B0"}`,
-      `- \u51FA\u7248\u914D\u5957\u5305\uFF1A${prevFields["\u51FA\u7248\u914D\u5957\u5305"] || (blurbMatch ? `\u5DF2\u9644 \`${blurbMatch}\`` : "\u5F85\u8865\u5145\uFF08\u53EF\u5728 Stage 6 \u8865\u5168\u5185\u5BB9\u7B80\u4ECB/\u4F5C\u8005\u7B80\u4ECB\uFF09")}`,
+      `- \u51FA\u7248\u914D\u5957\u5305\uFF1A${prevBlurbVal || (hasRichBlurb ? `\u5DF2\u9644 \`blurb.md\`\uFF08\u542B 200 \u5B57\u7248 / 50 \u5B57\u7248 / \u4F5C\u8005\u7B80\u4ECB\uFF09` : blurbMatch ? `\u5DF2\u9644 \`${blurbMatch}\`` : "\u5F85\u8865\u5145\uFF08\u53EF\u5728 Stage 6 \u914D\u5957\u7B80\u4ECB\u4E2D\u586B\u5199\u6216\u7531 AI \u751F\u6210\uFF09")}`,
       `- \u5BA1\u7A3F\u62A5\u544A\uFF1A${reviewMatch ? `\`${reviewMatch}\`` : "\u5F85\u8865\u5145"}`,
       `- \u7F16\u8F91\u6807\u8BB0\u5DF2\u6E05\u9664\uFF1A\u7EC8\u7A3F DOCX / PDF / EPUB / HTML \u5747\u5E94\u4EE5 \`--strip-cites\` \u6784\u5EFA\uFF0C\u786E\u4FDD\u6B63\u6587\u65E0 \`\u3010S001\u3011\`/\`\u3010S-new-N\u3011\` \u6B8B\u7559\u3002`,
       `- \u5BA1\u7A3F\u7ED3\u8BBA\uFF1A${prevFields["\u5BA1\u7A3F\u7ED3\u8BBA"] || `\u5F53\u524D\u5171 ${overview.stats.chapterCount} \u7BC7\u521D\u7A3F\uFF08${overview.stats.figCount} \u5F20\u914D\u56FE\u8D44\u6E90\uFF0C${overview.wordlists.sources.verified}/${overview.wordlists.sources.total} \u6761\u6765\u6E90\u5DF2\u6838\u5B9E\uFF09\uFF1B\u8BF7\u786E\u8BA4\u811A\u672C\u68C0\u67E5 ERROR \u5DF2\u6E05\u96F6\u4E14\u4EBA\u5DE5\u5341\u4E8C\u9879\u590D\u6838\u901A\u8FC7\u3002`}`,
@@ -2327,7 +2832,7 @@ server.registerTool(
       `- \u7CBE\u88C5 HTML \u7535\u5B50\u4E66\uFF1A${htmlInfo?.exists ? `\`${htmlInfo.fileName}\`\uFF08${fmtSize(htmlInfo.sizeBytes)}\uFF09` : "\u5C1A\u672A\u751F\u6210"}\uFF1B\u7AE0\u8282\u89E3\u6790\u7EDF\u8BA1\uFF1A${overview.stats.chapterCount} \u7BC7 / \u5206\u7F16 ${partCount} \u7F16 / ${overview.stats.totalChars.toLocaleString("zh-CN")} \u5B57\uFF1B\u4E13\u5C5E \`localStorage\` \u952E\uFF1A\`${storageKey}\`\uFF08\u6216\u4EE5 slug \`${finalSlug}\` \u4E3A\u51C6\uFF09\uFF1B\u6249\u9875\u5F15\u5BFC\u5F39\u7A97\uFF1A${hasFlyleaf ? "\u5DF2\u914D\u7F6E\u81EA\u5B9A\u4E49\u5F15\u5BFC\u56FE" : "\u672A\u914D\u7F6E\uFF08\u65E0\u5F00\u5C4F\u5F39\u7A97\uFF09"}\u3002`,
       ``
     ].join("\n");
-    await fs6.writeFile(notePath, noteContent, "utf8");
+    await fs7.writeFile(notePath, noteContent, "utf8");
     const nextOverview = await buildProjectOverview(resolved);
     return {
       content: [{ type: "text", text: `\u5DF2\u751F\u6210\u5E76\u4FDD\u5B58\u300A\u4EA4\u4ED8\u8BF4\u660E.md\u300B` }],
@@ -2351,17 +2856,17 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
-    const draftsDir = path6.join(resolved, "drafts");
-    const figsDir = path6.join(draftsDir, "figs");
+    const draftsDir = path7.join(resolved, "drafts");
+    const figsDir = path7.join(draftsDir, "figs");
     const foundImages = [];
     if (await isDir(figsDir)) {
-      const files = (await fs6.readdir(figsDir)).sort();
+      const files = (await fs7.readdir(figsDir)).sort();
       for (const f of files) {
         if (!/\.(png|jpe?g|webp|svg)$/i.test(f)) continue;
-        const fp = path6.join(figsDir, f);
-        const st = await fs6.stat(fp).catch(() => null);
+        const fp = path7.join(figsDir, f);
+        const st = await fs7.stat(fp).catch(() => null);
         if (!st || !st.isFile()) continue;
         foundImages.push({
           path: fp,
@@ -2373,11 +2878,11 @@ server.registerTool(
         });
       }
     }
-    const rootEntries = await fs6.readdir(resolved).catch(() => []);
+    const rootEntries = await fs7.readdir(resolved).catch(() => []);
     for (const f of rootEntries.sort()) {
       if (!/\.(png|jpe?g|webp|svg)$/i.test(f)) continue;
-      const fp = path6.join(resolved, f);
-      const st = await fs6.stat(fp).catch(() => null);
+      const fp = path7.join(resolved, f);
+      const st = await fs7.stat(fp).catch(() => null);
       if (!st || !st.isFile()) continue;
       foundImages.push({
         path: fp,
@@ -2392,10 +2897,10 @@ server.registerTool(
     const usedByMap = /* @__PURE__ */ new Map();
     const missingRefs = [];
     if (await isDir(draftsDir)) {
-      const chFiles = (await fs6.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
+      const chFiles = (await fs7.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
       for (const cf of chFiles) {
-        const fp = path6.join(draftsDir, cf);
-        const content = await fs6.readFile(fp, "utf8").catch(() => "");
+        const fp = path7.join(draftsDir, cf);
+        const content = await fs7.readFile(fp, "utf8").catch(() => "");
         const title = extractFirstHeading(content, cf.replace(/\.(md|txt)$/i, ""));
         const refs = [];
         const imgRe = /!\[(.*?)\]\((.*?)\)/g;
@@ -2403,7 +2908,7 @@ server.registerTool(
         while ((m = imgRe.exec(content)) !== null) {
           const alt = m[1].trim();
           const src = m[2].trim();
-          const absRef = path6.isAbsolute(src) ? path6.resolve(src) : path6.resolve(draftsDir, src);
+          const absRef = path7.isAbsolute(src) ? path7.resolve(src) : path7.resolve(draftsDir, src);
           const ok = await exists(absRef);
           refs.push({ alt, src, exists: ok });
           if (ok) {
@@ -2426,13 +2931,13 @@ server.registerTool(
         width: th?.width,
         height: th?.height,
         thumbUrl: th?.dataUrl || null,
-        usedInChapters: usedByMap.get(path6.resolve(img.path)) ?? []
+        usedInChapters: usedByMap.get(path7.resolve(img.path)) ?? []
       };
     });
-    const bookSourcePath = path6.join(resolved, "book_source.md");
-    const frontMeta = await exists(bookSourcePath) ? parseBookSourceFrontMatter(await fs6.readFile(bookSourcePath, "utf8")) : {};
-    const statusPath = path6.join(resolved, "STATUS.md");
-    const statusParsed = await exists(statusPath) ? parseStatusMarkdown(await fs6.readFile(statusPath, "utf8")) : {};
+    const bookSourcePath = path7.join(resolved, "book_source.md");
+    const frontMeta = await exists(bookSourcePath) ? parseBookSourceFrontMatter(await fs7.readFile(bookSourcePath, "utf8")) : {};
+    const statusPath = path7.join(resolved, "STATUS.md");
+    const statusParsed = await exists(statusPath) ? parseStatusMarkdown(await fs7.readFile(statusPath, "utf8")) : {};
     const bookMeta = await loadBookMeta(resolved);
     return {
       content: [{ type: "text", text: `\u5DF2\u626B\u63CF\u89C6\u89C9\u8D44\u4EA7\uFF1A${images.length} \u5F20\u56FE\u7247\uFF0C${chapterCoverage.length} \u7AE0\u8282` }],
@@ -2444,7 +2949,7 @@ server.registerTool(
           missingRefs,
           coverMeta: {
             hasBookSource: await exists(bookSourcePath),
-            title: (frontMeta.title || statusParsed.project || path6.basename(resolved)).replace(/^[《「]|[》」]$/g, "").trim(),
+            title: (frontMeta.title || statusParsed.project || path7.basename(resolved)).replace(/^[《「]|[》」]$/g, "").trim(),
             subtitle: frontMeta.subtitle || "",
             author: frontMeta.author || statusParsed.author || bookMeta.author || "",
             cover: frontMeta.cover || ""
@@ -2468,9 +2973,9 @@ server.registerTool(
   async ({ project_dir, image_path }) => {
     const target = assertInsideProject(project_dir, image_path);
     if (!await exists(target)) throw new Error(`\u56FE\u7247\u4E0D\u5B58\u5728: ${target}`);
-    const st = await fs6.stat(target);
+    const st = await fs7.stat(target);
     if (target.toLowerCase().endsWith(".svg")) {
-      const svgText = await fs6.readFile(target, "utf8");
+      const svgText = await fs7.readFile(target, "utf8");
       const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svgText, "utf8").toString("base64")}`;
       return {
         content: [{ type: "text", text: "\u5DF2\u751F\u6210 SVG \u9884\u89C8" }],
@@ -2508,7 +3013,7 @@ server.registerTool(
   async ({ project_dir, chapter_path, image_rel_path, caption }) => {
     const targetChapter = assertInsideProject(project_dir, chapter_path);
     if (!await exists(targetChapter)) throw new Error(`\u7AE0\u8282\u6587\u4EF6\u4E0D\u5B58\u5728: ${targetChapter}`);
-    const content = await fs6.readFile(targetChapter, "utf8");
+    const content = await fs7.readFile(targetChapter, "utf8");
     const cleanCaption = caption.replace(/[\[\]\r\n]/g, " ").trim();
     const cleanSrc = image_rel_path.replace(/\\/g, "/").trim();
     if (content.includes(`(${cleanSrc})`)) {
@@ -2518,9 +3023,9 @@ server.registerTool(
 
 ![${cleanCaption}](${cleanSrc})
 `;
-    await fs6.writeFile(targetChapter, content.replace(/\s*$/, "") + snippet, "utf8");
+    await fs7.writeFile(targetChapter, content.replace(/\s*$/, "") + snippet, "utf8");
     return {
-      content: [{ type: "text", text: `\u5DF2\u5C06 ![${cleanCaption}](${cleanSrc}) \u5199\u5165 ${path6.basename(targetChapter)}` }],
+      content: [{ type: "text", text: `\u5DF2\u5C06 ![${cleanCaption}](${cleanSrc}) \u5199\u5165 ${path7.basename(targetChapter)}` }],
       structuredContent: { inserted: true }
     };
   }
@@ -2537,12 +3042,12 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, cover }) => {
-    const resolved = path6.resolve(project_dir);
-    const bookSourcePath = path6.join(resolved, "book_source.md");
+    const resolved = path7.resolve(project_dir);
+    const bookSourcePath = path7.join(resolved, "book_source.md");
     if (!await exists(bookSourcePath)) {
       throw new Error("\u5F53\u524D\u9879\u76EE\u5C1A\u672A\u751F\u6210 book_source.md\uFF0C\u8BF7\u5148\u5728 Stage 6 \u751F\u6210\u6392\u7248\u6E90 Markdown \u540E\u518D\u5199\u5165\uFF0C\u6216\u76F4\u63A5\u5728\u4EA4\u4ED8\u4E2D\u5FC3\u4F20\u53C2\u6784\u5EFA\u3002");
     }
-    const raw = await fs6.readFile(bookSourcePath, "utf8");
+    const raw = await fs7.readFile(bookSourcePath, "utf8");
     const fmMatch = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
     if (!fmMatch) {
       throw new Error("book_source.md \u7F3A\u5C11 YAML Front Matter (--- ... ---)\uFF0C\u65E0\u6CD5\u81EA\u52A8\u66F4\u65B0\u5C01\u9762\u5B57\u6BB5\u3002");
@@ -2558,7 +3063,7 @@ server.registerTool(
       lines.splice(idx, 1);
     }
     const nextContent = fmMatch[1] + lines.join("\n") + fmMatch[3] + raw.slice(fmMatch[0].length);
-    await fs6.writeFile(bookSourcePath, nextContent, "utf8");
+    await fs7.writeFile(bookSourcePath, nextContent, "utf8");
     return {
       content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u5C01\u9762\u914D\u7F6E\u81F3 book_source.md" }],
       structuredContent: { saved: true }
@@ -2582,7 +3087,7 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, parts }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
     const cleanParts = parts.map((p) => ({
       title: p.title.trim(),
@@ -2610,7 +3115,7 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, target_total_chars, min_chapter_chars, max_chapter_chars }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
     await saveBookMeta(resolved, {
       targetTotalChars: target_total_chars ?? 0,
@@ -2636,9 +3141,12 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, visual_theme }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
     await saveBookMeta(resolved, { visualTheme: visual_theme });
+    await syncBookSourceFrontMatter(resolved, path7.join(resolved, "book_source.md"), {
+      visualTheme: visual_theme
+    });
     const overview = await buildProjectOverview(resolved);
     return {
       content: [{ type: "text", text: `\u5DF2\u5207\u6362\u5168\u4E66\u89C6\u89C9\u4E3B\u9898\u4E3A ${visual_theme}` }],
@@ -2660,15 +3168,15 @@ server.registerTool(
     _meta: { ui: { visibility: ["app"] } }
   },
   async ({ project_dir, title, subtitle, advance_stage }) => {
-    const resolved = path6.resolve(project_dir);
+    const resolved = path7.resolve(project_dir);
     if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
     const cleanTitle = title.trim().replace(/^[《「]|[》」]$/g, "");
     const cleanSub = (subtitle || "").trim();
     const fullName = cleanSub ? `\u300A${cleanTitle}\uFF1A${cleanSub}\u300B` : `\u300A${cleanTitle}\u300B`;
     await saveBookMeta(resolved, { title: cleanTitle, subtitle: cleanSub });
-    const statusPath = path6.join(resolved, "STATUS.md");
+    const statusPath = path7.join(resolved, "STATUS.md");
     if (await exists(statusPath)) {
-      const raw = await fs6.readFile(statusPath, "utf8");
+      const raw = await fs7.readFile(statusPath, "utf8");
       const lines = raw.split(/\r?\n/);
       let touchedProj = false;
       for (let i = 0; i < lines.length; i++) {
@@ -2682,9 +3190,9 @@ server.registerTool(
       if (!touchedProj) {
         lines.splice(1, 0, `- \u9879\u76EE\uFF1A${fullName}`);
       }
-      await fs6.writeFile(statusPath, lines.join("\n"), "utf8");
+      await fs7.writeFile(statusPath, lines.join("\n"), "utf8");
     }
-    await syncBookSourceFrontMatter(resolved, path6.join(resolved, "book_source.md"), {
+    await syncBookSourceFrontMatter(resolved, path7.join(resolved, "book_source.md"), {
       title: cleanTitle,
       subtitle: cleanSub
     });
@@ -2692,6 +3200,165 @@ server.registerTool(
     return {
       content: [{ type: "text", text: `\u5DF2\u62CD\u677F\u4E66\u540D\uFF1A${fullName}` }],
       structuredContent: { activeProject: overview }
+    };
+  }
+);
+server.registerTool(
+  "read_html_preview",
+  {
+    title: "\u8BFB\u53D6\u7CBE\u88C5 HTML \u7535\u5B50\u4E66\u7528\u4E8E\u8BD5\u8BFB\u5668\u9884\u89C8",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u8BFB\u53D6 Stage 6 \u751F\u6210\u7684\u7CBE\u88C5 HTML \u7535\u5B50\u4E66\u6587\u4EF6\u5185\u5BB9\uFF08\u4E0A\u9650 25 MB\uFF09",
+    inputSchema: {
+      project_dir: z.string(),
+      file_path: z.string()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, file_path }) => {
+    const resolved = path7.resolve(project_dir);
+    if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+    const data = await readHtmlPreview(resolved, file_path);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u52A0\u8F7D\u7535\u5B50\u4E66\u9884\u89C8 ${data.fileName}` }],
+      structuredContent: data
+    };
+  }
+);
+server.registerTool(
+  "preview_global_replace",
+  {
+    title: "\u9884\u89C8\u5168\u4E66\u672F\u8BED\u7EA0\u504F\u4E0E\u6279\u91CF\u67E5\u627E\u66FF\u6362",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u57FA\u4E8E terms.txt \u540C\u4E49\u8BCD\u6216\u81EA\u5B9A\u4E49\u6A21\u5F0F\u626B\u63CF drafts/ \u8FD4\u56DE\u9010\u884C\u5DEE\u5F02\u6E05\u5355",
+    inputSchema: {
+      project_dir: z.string(),
+      mode: z.enum(["terms", "custom"]),
+      search_pattern: z.string().optional(),
+      replace_text: z.string().optional(),
+      is_regex: z.boolean().optional(),
+      case_sensitive: z.boolean().optional()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async (args) => {
+    const res = await previewGlobalReplace({
+      projectDir: args.project_dir,
+      mode: args.mode,
+      searchPattern: args.search_pattern,
+      replaceText: args.replace_text,
+      isRegex: args.is_regex,
+      caseSensitive: args.case_sensitive
+    });
+    return {
+      content: [{ type: "text", text: `\u626B\u63CF\u5B8C\u6210\uFF1A\u5171\u5339\u914D ${res.totalMatches} \u5904\uFF0C\u6D89\u53CA ${res.filesAffected} \u4E2A\u6587\u4EF6` }],
+      structuredContent: res
+    };
+  }
+);
+server.registerTool(
+  "apply_global_replace",
+  {
+    title: "\u5E94\u7528\u6279\u91CF\u67E5\u627E\u66FF\u6362\u5E76\u4FDD\u5B58\u64A4\u9500\u5FEB\u7167",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u5C06\u7528\u6237\u52FE\u9009\u786E\u8BA4\u7684\u4FEE\u6539\u5199\u5165 drafts/\uFF0C\u5E76\u4FDD\u5B58\u539F\u59CB\u6587\u672C\u5FEB\u7167\u4F9B\u4E00\u952E\u64A4\u56DE",
+    inputSchema: {
+      project_dir: z.string(),
+      edits: z.array(
+        z.object({
+          file: z.string(),
+          lineNo: z.number().int().positive(),
+          beforeLine: z.string(),
+          afterLine: z.string()
+        })
+      )
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, edits }) => {
+    const res = await applyGlobalReplace({ projectDir: project_dir, edits });
+    const overview = await buildProjectOverview(path7.resolve(project_dir));
+    return {
+      content: [{ type: "text", text: `\u5DF2\u66FF\u6362 ${res.replacedCount} \u5904\uFF08\u66F4\u65B0 ${res.updatedFiles} \u4E2A\u6587\u4EF6\uFF09` }],
+      structuredContent: { result: res, activeProject: overview }
+    };
+  }
+);
+server.registerTool(
+  "undo_global_replace",
+  {
+    title: "\u64A4\u56DE\u4E0A\u4E00\u6B21\u5168\u4E66\u6279\u91CF\u66FF\u6362",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u4ECE\u5FEB\u7167\u6062\u590D\u6700\u8FD1\u4E00\u6B21\u6279\u91CF\u66FF\u6362\u524D\u7684 drafts/ \u6587\u4EF6\u5185\u5BB9",
+    inputSchema: {
+      project_dir: z.string()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir }) => {
+    const res = await undoGlobalReplace(project_dir);
+    const overview = await buildProjectOverview(path7.resolve(project_dir));
+    return {
+      content: [{ type: "text", text: `\u5DF2\u64A4\u56DE\u5E76\u6062\u590D ${res.restoredFiles} \u4E2A\u6587\u4EF6` }],
+      structuredContent: { result: res, activeProject: overview }
+    };
+  }
+);
+server.registerTool(
+  "read_blurb",
+  {
+    title: "\u8BFB\u53D6\u56FE\u4E66\u914D\u5957\u7B80\u4ECB (blurb.md)",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u8BFB\u53D6 200 \u5B57\u7248\u5185\u5BB9\u7B80\u4ECB\u300150 \u5B57\u7248\u4E00\u53E5\u8BDD\u5356\u70B9\u4E0E 100 \u5B57\u5185\u4F5C\u8005\u7B80\u4ECB",
+    inputSchema: { project_dir: z.string() },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir }) => {
+    const pkg = await readBlurbPackage(project_dir);
+    return {
+      content: [{ type: "text", text: pkg.exists ? "\u5DF2\u8BFB\u53D6 blurb.md" : "\u5C1A\u672A\u521B\u5EFA blurb.md" }],
+      structuredContent: { blurb: pkg }
+    };
+  }
+);
+server.registerTool(
+  "save_blurb",
+  {
+    title: "\u4FDD\u5B58\u56FE\u4E66\u914D\u5957\u7B80\u4ECB (blurb.md)",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u4FDD\u5B58 200 \u5B57\u7248 / 50 \u5B57\u7248\u5185\u5BB9\u7B80\u4ECB\u4E0E\u4F5C\u8005\u7B80\u4ECB\u81F3 blurb.md",
+    inputSchema: {
+      project_dir: z.string(),
+      blurb200: z.string(),
+      blurb50: z.string(),
+      author_bio100: z.string()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, blurb200, blurb50, author_bio100 }) => {
+    const pkg = await saveBlurbPackage({
+      projectDir: project_dir,
+      blurb200,
+      blurb50,
+      authorBio100: author_bio100
+    });
+    const overview = await buildProjectOverview(path7.resolve(project_dir));
+    return {
+      content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u914D\u5957\u7B80\u4ECB\u81F3 blurb.md" }],
+      structuredContent: { blurb: pkg, activeProject: overview }
+    };
+  }
+);
+server.registerTool(
+  "export_project_archive",
+  {
+    title: "\u4E00\u952E\u6253\u5305\u5168\u4E66\u5F52\u6863 (.zip)",
+    description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u5C06\u539F\u7A3F\u3001\u7B80\u62A5\u3001\u8BCD\u8868\u3001\u5927\u7EB2\u3001\u7B80\u4ECB\u4E0E\u5DF2\u751F\u6210\u4EA4\u4ED8\u7269\u6253\u5305\u4E3A\u6839\u76EE\u5F55 zip \u538B\u7F29\u5305",
+    inputSchema: {
+      project_dir: z.string(),
+      file_prefix: z.string().optional()
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  async ({ project_dir, file_prefix }) => {
+    const archive = await exportProjectArchive(project_dir, file_prefix);
+    return {
+      content: [{ type: "text", text: `\u5DF2\u5BFC\u51FA\u5F52\u6863\u538B\u7F29\u5305\uFF1A${archive.fileName}\uFF08\u5171 ${archive.fileCount} \u4E2A\u6587\u4EF6\uFF09` }],
+      structuredContent: { archive }
     };
   }
 );

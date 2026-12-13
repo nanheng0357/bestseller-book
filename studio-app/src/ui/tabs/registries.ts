@@ -1,3 +1,4 @@
+import { openGlobalReplaceModal } from '../p3modals.js';
 import { actions, app, el, escapeHtml, openFileInAuxPane, sendPromptToChat, showBanner, state } from '../state.js';
 import type { ProjectRegistries } from '../types.js';
 
@@ -348,6 +349,11 @@ export function renderRegistriesTab() {
           <input id="regSearchInput" class="input" type="text" placeholder="搜索 ${kindFileName} 条目..." value="${escapeHtml(state.regSearch)}" />
         </div>
         <div class="controls">
+          ${
+            kind === 'terms'
+              ? `<button id="btnTermsGlobalReplace" class="btn btn-primary" type="button">全书术语一键纠偏</button>`
+              : ''
+          }
           <button id="btnToggleAddReg" class="btn" type="button">${state.regAddOpen ? '收起新增' : '+ 新增记录'}</button>
           <button id="btnOpenRegFile" class="btn" type="button">打开原文件</button>
           <button id="btnRefreshReg" class="btn" type="button">刷新</button>
@@ -560,6 +566,9 @@ export function renderRegistriesTab() {
     openFileInAuxPane(targetPath);
   });
   el('btnRefreshReg').addEventListener('click', () => actions.fetchRegistries());
+  document.getElementById('btnTermsGlobalReplace')?.addEventListener('click', () => {
+    openGlobalReplaceModal(reg.projectDir, 'terms');
+  });
 
   const btnVerify = document.getElementById('btnVerifyPending');
   if (btnVerify) {

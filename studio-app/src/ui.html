@@ -1832,6 +1832,89 @@
         transition-duration: 0.01ms !important;
       }
     }
+
+    /* P3: 试读器、批量替换 Diff 与对照面板 */
+    .modal-dialog.modal-wide {
+      max-width: 960px;
+    }
+    .reader-stage {
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      background: #efe7db;
+      border-radius: 18px;
+      padding: 16px;
+      min-height: 460px;
+      max-height: 68vh;
+      overflow: auto;
+      box-shadow: inset 0 2px 6px rgba(105, 84, 60, 0.14);
+    }
+    .phone-shell {
+      width: 390px;
+      height: 640px;
+      max-width: 100%;
+      border-radius: 34px;
+      padding: 12px;
+      background: linear-gradient(160deg, #2d2926 0%, #1c1917 100%);
+      box-shadow: 0 18px 36px rgba(40, 30, 20, 0.28), inset 0 1px 1px rgba(255, 255, 255, 0.22);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .desktop-shell {
+      width: 100%;
+      height: 640px;
+      border-radius: 14px;
+      padding: 6px;
+      background: #fffdf9;
+      box-shadow: var(--shadow-clay-sm);
+      display: flex;
+      flex-direction: column;
+    }
+    .reader-iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      border-radius: 22px;
+      background: #ffffff;
+    }
+    .desktop-shell .reader-iframe {
+      border-radius: 10px;
+    }
+    .diff-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 44vh;
+      overflow: auto;
+      padding-right: 4px;
+    }
+    .diff-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: #fffaf2;
+      box-shadow: var(--shadow-clay-sm);
+      font-size: 12px;
+    }
+    .diff-del {
+      color: #a9362e;
+      background: #fde7e4;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-family: ui-monospace, Consolas, monospace;
+      word-break: break-all;
+    }
+    .diff-ins {
+      color: #216140;
+      background: #e1f3e7;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-family: ui-monospace, Consolas, monospace;
+      word-break: break-all;
+    }
   </style>
 </head>
 <body>

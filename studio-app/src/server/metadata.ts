@@ -386,6 +386,7 @@ export async function syncBookSourceFrontMatter(
     cover?: string;
     flyleafImage?: string;
     flyleafCaption?: string;
+    visualTheme?: VisualTheme;
   },
 ) {
   if (!(await exists(bookSourcePath))) return;
@@ -414,6 +415,9 @@ export async function syncBookSourceFrontMatter(
   }
   if (updates.author !== undefined && updates.author.trim()) {
     upsert('author', updates.author);
+  }
+  if (updates.visualTheme !== undefined) {
+    upsert('theme', updates.visualTheme);
   }
   if (updates.cover !== undefined) {
     upsert('cover', updates.cover ? toPortableBookSourcePath(projectDir, updates.cover) : '', true);

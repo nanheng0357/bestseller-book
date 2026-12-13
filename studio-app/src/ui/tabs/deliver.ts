@@ -1,5 +1,6 @@
 import { bindChartTooltips, buildDeliverablesSizeChartSvg, buildFlyleafPreviewCardHtml } from '../charts.js';
 import { openInlineEditor, readImageFileAsDataUrl } from '../modals.js';
+import { openBlurbEditorModal, openHtmlReaderModal } from '../p3modals.js';
 import {
   actions,
   app,
@@ -90,10 +91,12 @@ export function renderDeliverTab() {
       <div class="subbar">
         <strong>构建参数设置（输出至项目根目录）</strong>
         <div class="controls">
+          <button id="btnEditBlurb" class="btn" type="button">配套简介 (blurb.md)</button>
           <button id="btnGenDeliveryNote" class="btn" type="button" ${busy || state.generatingNote ? 'disabled' : ''}>
             ${state.generatingNote ? '生成说明中...' : p.artifacts.hasDeliveryNote ? '更新《交付说明.md》' : '生成《交付说明.md》'}
           </button>
           ${p.artifacts.hasDeliveryNote ? `<button id="btnEditDeliveryNote" class="btn" type="button">编辑交付说明</button>` : ''}
+          <button id="btnExportZip" class="btn" type="button" ${busy ? 'disabled' : ''}>导出全书归档 (.zip)</button>
           <button id="btnResetDeliver" class="btn" type="button" ${busy ? 'disabled' : ''}>重置为项目默认值</button>
           <button id="btnBuildAll" class="btn btn-primary" type="button" ${busy ? 'disabled' : ''}>
             ${state.buildingTarget === 'all' ? '正在构建全套...' : '一键构建全套交付物'}
@@ -257,6 +260,11 @@ export function renderDeliverTab() {
                   ? `<button class="btn" data-build-target="${actionTarget}" type="button" ${busy ? 'disabled' : ''}>
                       ${state.buildingTarget === actionTarget ? '构建中...' : d.exists ? '重新生成' : '立即生成'}
                     </button>`
+                  : ''
+              }
+              ${
+                d.kind === 'html' && d.exists && d.path
+                  ? `<button class="btn btn-primary" data-preview-html="${escapeHtml(d.path)}" data-preview-label="${escapeHtml(d.fileName || d.label)}" type="button">试读预览</button>`
                   : ''
               }
               ${
@@ -494,6 +502,37 @@ export function renderDeliverTab() {
     }
   });
 
+  document.getElementById('btnEditBlurb')?.addEventListener('click', () => {
+    openBlurbEditorModal(p);
+  });
+
+  document.getElementById('btnExportZip')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btnExportZip') as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '打包归档中...';
+    }
+    try {
+      const res = await app.callServerTool({
+        name: 'export_project_archive',
+        arguments: {
+          project_dir: reg.projectDir,
+          file_prefix: state.deliverForm.filePrefix.trim() || undefined,
+        },
+      });
+      const sc = res.structuredContent as { archive?: { fileName?: string; fileCount?: number; sizeBytes?: number } } | undefined;
+      const ar = sc?.archive;
+      showBanner(`全书归档压缩包已生成：${ar?.fileName || 'archive.zip'}（共纳入 ${ar?.fileCount || 0} 个文件，${formatBytes(ar?.sizeBytes)}）`);
+    } catch (err) {
+      showBanner(`归档导出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '导出全书归档 (.zip)';
+      }
+    }
+  });
+
   document.getElementById('btnEditDeliveryNote')?.addEventListener('click', () => {
     openInlineEditor(notePath, '交付说明');
   });
@@ -538,6 +577,14 @@ export function renderDeliverTab() {
     });
   });
 
+  root.querySelectorAll<HTMLButtonElement>('[data-preview-html]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pth = btn.dataset.previewHtml;
+      const lbl = btn.dataset.previewLabel || 'HTML 电子书';
+      if (pth) openHtmlReaderModal(reg.projectDir, pth, lbl);
+    });
+  });
+
   root.querySelectorAll<HTMLButtonElement>('[data-open-deliver]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const pth = btn.dataset.openDeliver;
@@ -573,6 +620,10 @@ export async function runDeliverableBuild(target: 'docx' | 'epub' | 'html' | 'pd
         slug: state.deliverForm.slug.trim() || undefined,
         file_prefix: state.deliverForm.filePrefix.trim() || undefined,
         html_preset: state.deliverForm.htmlPreset,
+        visual_theme:
+          state.project?.bookMeta?.visualTheme ||
+          state.registries?.defaults.visualTheme ||
+          (state.deliverForm.htmlPreset === 'song' ? 'copper' : state.deliverForm.htmlPreset),
         page_size: state.deliverForm.pageSize,
         cover: state.deliverForm.cover.trim() || undefined,
         flyleaf_image: state.deliverForm.flyleafImage.trim() || undefined,

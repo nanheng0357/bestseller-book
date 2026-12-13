@@ -27,6 +27,15 @@ import {
   toPortableBookSourcePath,
 } from './server/metadata.js';
 import { buildDeliverable, runCheckScript } from './server/runner.js';
+import {
+  exportProjectArchive,
+  applyGlobalReplace,
+  previewGlobalReplace,
+  readBlurbPackage,
+  readHtmlPreview,
+  saveBlurbPackage,
+  undoGlobalReplace,
+} from './server/p3tools.js';
 import { buildProjectOverview, getProjectRegistries, scanProjects } from './server/scanner.js';
 import {
   assertInsideProject,
@@ -319,6 +328,7 @@ server.registerTool(
       slug: z.string().optional(),
       file_prefix: z.string().optional(),
       html_preset: z.enum(['song', 'magazine', 'business', 'warm']).optional(),
+      visual_theme: z.enum(['copper', 'business', 'warm', 'magazine']).optional(),
       page_size: z.enum(['a4', 'b5', '16k']).optional(),
       cover: z.string().optional(),
       flyleaf_image: z.string().optional(),
@@ -345,6 +355,7 @@ server.registerTool(
       slug: args.slug,
       filePrefix: args.file_prefix,
       htmlPreset: args.html_preset,
+      visualTheme: args.visual_theme,
       pageSize: args.page_size,
       cover: args.cover,
       flyleafImage: args.flyleaf_image,
@@ -903,8 +914,13 @@ server.registerTool(
       }
     }
 
-    const blurbMatch = (await fs.readdir(resolved).catch(() => [])).find((f) => /简介|blurb/i.test(f));
+    const blurbMatch = (await fs.readdir(resolved).catch(() => [])).find((f) => /^(?:blurb|简介).*\.md$/i.test(f));
     const reviewMatch = (await fs.readdir(resolved).catch(() => [])).find((f) => /审稿报告|review/i.test(f));
+    const blurbPkg = await readBlurbPackage(resolved).catch(() => null);
+    const hasRichBlurb = Boolean(blurbPkg?.exists && (blurbPkg.blurb200 || blurbPkg.blurb50));
+    const prevBlurbVal = prevFields['出版配套包'] && !/待补充/.test(prevFields['出版配套包'])
+      ? prevFields['出版配套包']
+      : '';
 
     const noteContent = [
       `# 交付说明`,
@@ -914,7 +930,7 @@ server.registerTool(
       `- 版本号：${verLabel}`,
       `- 总字数：${overview.stats.totalChars.toLocaleString('zh-CN')} 字 / 章节数：${overview.stats.chapterCount} 篇 / 单章字数区间：${minChars.toLocaleString('zh-CN')}–${maxChars.toLocaleString('zh-CN')} 字`,
       `- 交付文件：${delivParts.length > 0 ? delivParts.join('、') + ' + 本说明（`交付说明.md`）' : '尚未检测到已构建交付产物，请先在 Stage 6 构建后刷新'}`,
-      `- 出版配套包：${prevFields['出版配套包'] || (blurbMatch ? `已附 \`${blurbMatch}\`` : '待补充（可在 Stage 6 补全内容简介/作者简介）')}`,
+      `- 出版配套包：${prevBlurbVal || (hasRichBlurb ? `已附 \`blurb.md\`（含 200 字版 / 50 字版 / 作者简介）` : blurbMatch ? `已附 \`${blurbMatch}\`` : '待补充（可在 Stage 6 配套简介中填写或由 AI 生成）')}`,
       `- 审稿报告：${reviewMatch ? `\`${reviewMatch}\`` : '待补充'}`,
       `- 编辑标记已清除：终稿 DOCX / PDF / EPUB / HTML 均应以 \`--strip-cites\` 构建，确保正文无 \`【S001】\`/\`【S-new-N】\` 残留。`,
       `- 审稿结论：${prevFields['审稿结论'] || `当前共 ${overview.stats.chapterCount} 篇初稿（${overview.stats.figCount} 张配图资源，${overview.wordlists.sources.verified}/${overview.wordlists.sources.total} 条来源已核实）；请确认脚本检查 ERROR 已清零且人工十二项复核通过。`}`,
@@ -1265,6 +1281,9 @@ server.registerTool(
     const resolved = path.resolve(project_dir);
     if (!(await isDir(resolved))) throw new Error(`项目目录不存在: ${resolved}`);
     await saveBookMeta(resolved, { visualTheme: visual_theme });
+    await syncBookSourceFrontMatter(resolved, path.join(resolved, 'book_source.md'), {
+      visualTheme: visual_theme,
+    });
     const overview = await buildProjectOverview(resolved);
     return {
       content: [{ type: 'text', text: `已切换全书视觉主题为 ${visual_theme}` }],
@@ -1323,6 +1342,172 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: `已拍板书名：${fullName}` }],
       structuredContent: { activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'read_html_preview',
+  {
+    title: '读取精装 HTML 电子书用于试读器预览',
+    description: '仅供 UI 调用：读取 Stage 6 生成的精装 HTML 电子书文件内容（上限 25 MB）',
+    inputSchema: {
+      project_dir: z.string(),
+      file_path: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, file_path }) => {
+    const resolved = path.resolve(project_dir);
+    if (!(await isDir(resolved))) throw new Error(`项目目录不存在: ${resolved}`);
+    const data = await readHtmlPreview(resolved, file_path);
+    return {
+      content: [{ type: 'text', text: `已加载电子书预览 ${data.fileName}` }],
+      structuredContent: data,
+    };
+  },
+);
+
+server.registerTool(
+  'preview_global_replace',
+  {
+    title: '预览全书术语纠偏与批量查找替换',
+    description: '仅供 UI 调用：基于 terms.txt 同义词或自定义模式扫描 drafts/ 返回逐行差异清单',
+    inputSchema: {
+      project_dir: z.string(),
+      mode: z.enum(['terms', 'custom']),
+      search_pattern: z.string().optional(),
+      replace_text: z.string().optional(),
+      is_regex: z.boolean().optional(),
+      case_sensitive: z.boolean().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async (args) => {
+    const res = await previewGlobalReplace({
+      projectDir: args.project_dir,
+      mode: args.mode,
+      searchPattern: args.search_pattern,
+      replaceText: args.replace_text,
+      isRegex: args.is_regex,
+      caseSensitive: args.case_sensitive,
+    });
+    return {
+      content: [{ type: 'text', text: `扫描完成：共匹配 ${res.totalMatches} 处，涉及 ${res.filesAffected} 个文件` }],
+      structuredContent: res,
+    };
+  },
+);
+
+server.registerTool(
+  'apply_global_replace',
+  {
+    title: '应用批量查找替换并保存撤销快照',
+    description: '仅供 UI 调用：将用户勾选确认的修改写入 drafts/，并保存原始文本快照供一键撤回',
+    inputSchema: {
+      project_dir: z.string(),
+      edits: z.array(
+        z.object({
+          file: z.string(),
+          lineNo: z.number().int().positive(),
+          beforeLine: z.string(),
+          afterLine: z.string(),
+        }),
+      ),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, edits }) => {
+    const res = await applyGlobalReplace({ projectDir: project_dir, edits });
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `已替换 ${res.replacedCount} 处（更新 ${res.updatedFiles} 个文件）` }],
+      structuredContent: { result: res, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'undo_global_replace',
+  {
+    title: '撤回上一次全书批量替换',
+    description: '仅供 UI 调用：从快照恢复最近一次批量替换前的 drafts/ 文件内容',
+    inputSchema: {
+      project_dir: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir }) => {
+    const res = await undoGlobalReplace(project_dir);
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `已撤回并恢复 ${res.restoredFiles} 个文件` }],
+      structuredContent: { result: res, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'read_blurb',
+  {
+    title: '读取图书配套简介 (blurb.md)',
+    description: '仅供 UI 调用：读取 200 字版内容简介、50 字版一句话卖点与 100 字内作者简介',
+    inputSchema: { project_dir: z.string() },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir }) => {
+    const pkg = await readBlurbPackage(project_dir);
+    return {
+      content: [{ type: 'text', text: pkg.exists ? '已读取 blurb.md' : '尚未创建 blurb.md' }],
+      structuredContent: { blurb: pkg },
+    };
+  },
+);
+
+server.registerTool(
+  'save_blurb',
+  {
+    title: '保存图书配套简介 (blurb.md)',
+    description: '仅供 UI 调用：保存 200 字版 / 50 字版内容简介与作者简介至 blurb.md',
+    inputSchema: {
+      project_dir: z.string(),
+      blurb200: z.string(),
+      blurb50: z.string(),
+      author_bio100: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, blurb200, blurb50, author_bio100 }) => {
+    const pkg = await saveBlurbPackage({
+      projectDir: project_dir,
+      blurb200,
+      blurb50,
+      authorBio100: author_bio100,
+    });
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: '已保存配套简介至 blurb.md' }],
+      structuredContent: { blurb: pkg, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'export_project_archive',
+  {
+    title: '一键打包全书归档 (.zip)',
+    description: '仅供 UI 调用：将原稿、简报、词表、大纲、简介与已生成交付物打包为根目录 zip 压缩包',
+    inputSchema: {
+      project_dir: z.string(),
+      file_prefix: z.string().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, file_prefix }) => {
+    const archive = await exportProjectArchive(project_dir, file_prefix);
+    return {
+      content: [{ type: 'text', text: `已导出归档压缩包：${archive.fileName}（共 ${archive.fileCount} 个文件）` }],
+      structuredContent: { archive },
     };
   },
 );

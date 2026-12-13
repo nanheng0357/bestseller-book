@@ -1,5 +1,6 @@
 import { bindChartTooltips, inferShortLabelFromName } from '../charts.js';
 import { closeModal, openInlineEditor, openModal, openPartsManagerModal } from '../modals.js';
+import { openGlobalReplaceModal, openOutlineComparisonModal } from '../p3modals.js';
 import { el, escapeHtml, openFileInAuxPane, sendPromptToChat, state } from '../state.js';
 import type { BookMeta, ChapterInfo } from '../types.js';
 
@@ -28,11 +29,12 @@ export function buildSingleChapterRowHtml(c: ChapterInfo, origIdx: number, maxCh
         ${c.briefPath ? `<button class="btn" data-inline-idx="${origIdx}" data-kind="brief" type="button">简报</button>` : ''}
         <button class="btn" data-inline-idx="${origIdx}" data-kind="draft" type="button">阅读/编辑</button>
         <button class="btn" data-open-idx="${origIdx}" data-kind="draft" type="button">侧边栏</button>
-        <select class="select" data-chap-ai-idx="${origIdx}" style="max-width:128px; min-height:28px; padding:3px 8px; font-size:11px;" aria-label="单章 AI 快捷指令">
+        <select class="select" data-chap-ai-idx="${origIdx}" style="max-width:136px; min-height:28px; padding:3px 8px; font-size:11px;" aria-label="单章 AI 快捷指令">
           <option value="">AI 快捷指令 ▾</option>
           <option value="write">按简报写/扩写</option>
           <option value="deai">${state.version === 'v2' ? '31点去AI味精修' : '去AI味润色'}</option>
           <option value="todo">核查 [待核实] 标记</option>
+          <option value="oral">提炼口播/领读脚本</option>
         </select>
       </div>
     </div>
@@ -169,6 +171,10 @@ export function renderChaptersTab() {
           }
         </div>
         <div class="controls">
+          <button id="btnOutlineCompare" class="btn" type="button">
+            大纲对照${(p.outlineComparison?.missingCount || 0) + (p.outlineComparison?.warningCount || 0) > 0 ? ` (${(p.outlineComparison?.missingCount || 0) + (p.outlineComparison?.warningCount || 0)})` : ''}
+          </button>
+          <button id="btnChapterGlobalReplace" class="btn" type="button">全书批量替换</button>
           <button id="btnManageParts" class="btn" type="button">分编编排 (@part)</button>
           <span class="badge badge-copper">总计 ${p.stats.totalChars.toLocaleString('zh-CN')} 字</span>
         </div>
@@ -218,6 +224,8 @@ export function renderChaptersTab() {
     });
   });
 
+  document.getElementById('btnOutlineCompare')?.addEventListener('click', () => openOutlineComparisonModal(p));
+  document.getElementById('btnChapterGlobalReplace')?.addEventListener('click', () => openGlobalReplaceModal(p.projectDir, 'custom'));
   document.getElementById('btnManageParts')?.addEventListener('click', () => openPartsManagerModal(p));
   document.getElementById('btnTogglePartGroup')?.addEventListener('click', () => {
     state.chapterGroupByPart = !state.chapterGroupByPart;
@@ -236,6 +244,9 @@ export function renderChaptersTab() {
         prompt = `请按 ${state.version.toUpperCase()} 规范为项目 ${p.projectDir} 撰写或扩写章节「${item.title}」（${item.file}）${item.briefFile ? `，严格遵循写作简报 ${item.briefFile} 的钩子、论点与案例清单` : ''}，直接写入 drafts/${item.file}。`;
       } else if (action === 'deai') {
         prompt = `请对项目 ${p.projectDir} 的章节 drafts/${item.file} 执行 ${state.version === 'v2' ? '31 点全量去 AI 味结构级改写与终稿润色' : '20 组去 AI 味润色'}，保留全部真实事实引文【Sxxx】，改写后直接写回原文件。`;
+      } else if (action === 'oral') {
+        const stem = item.file.replace(/\.(md|txt)$/i, '');
+        prompt = `请读取项目 ${p.projectDir} 的章节 drafts/${item.file}，提炼一篇时长约 3 分钟（约 650–800 字）的真诚自然口播/新书领读逐字稿（含开篇金句钩子、核心方法拆解、结尾互动引导，适合直接导入 chuyi-oral-voice 口播配音或 hyperframes 短视频脚本文案），保存至 ${p.projectDir}/exports/oral-scripts/${stem}-oral.md。`;
       } else {
         prompt = `请逐条核查项目 ${p.projectDir} 的章节 drafts/${item.file} 中所有 [待核实] 标记与引文来源，若核实通过请更新 sources.txt 并替换正文标记。`;
       }

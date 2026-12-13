@@ -65,6 +65,8 @@ def main():
     ap.add_argument('--flyleaf-image', default='', help='扉页二维码/引导图片路径,可选')
     ap.add_argument('--flyleaf-caption', default='', help='扉页引导图片下方文案,可选')
     ap.add_argument('--parts-json', default='', help='分编配置 JSON 路径，可选（默认自动探测 book-meta.json）')
+    ap.add_argument('--theme', default='', choices=['', 'copper', 'business', 'warm', 'magazine'],
+                    help='出版视觉主题（可选，缺省自动从 book-meta.json visualTheme 读取或 copper）')
     ap.add_argument('--output', required=True, help='输出 .md 路径')
     ap.add_argument('--strip-cites', action='store_true', help='清除【S001】/【S-new-N】编辑标记(终稿交付用)')
     a = ap.parse_args()
@@ -80,25 +82,9 @@ def main():
         print('ERROR: 目录下没有找到 .txt/.md 稿件文件')
         return 1
 
-    out = ['---',
-           f'title: {a.title}',
-           f'subtitle: {a.subtitle}',
-           f'author: {a.author}',
-           f'slug: {a.slug}',
-           f'themes: {a.themes}',
-           f'header: {a.header or a.title}']
-    if a.cover:
-        out.append(f'cover: {a.cover}')
-    if a.flyleaf_image:
-        out.append(f'flyleaf_image: {a.flyleaf_image}')
-    if a.flyleaf_caption and a.flyleaf_caption.strip():
-        cap = ' | '.join(p.strip() for p in re.split(r'\r?\n|\|', a.flyleaf_caption) if p.strip())
-        if cap:
-            out.append(f'flyleaf_caption: {cap}')
-    out += ['---', '']
-
-    # 读取分编配置（优先 --parts-json，其次项目根目录 book-meta.json 的 parts 字段）
+    # 读取分编与默认主题配置（优先 CLI 参数，其次项目根目录 book-meta.json）
     chap_to_part = {}
+    meta_theme = ''
     parts_src = a.parts_json.strip() if a.parts_json else ''
     if not parts_src:
         for cand_dir in (
@@ -113,6 +99,40 @@ def main():
         try:
             with open(parts_src, encoding='utf-8') as pfh:
                 pdata = json.load(pfh)
+            if isinstance(pdata, dict):
+                vt = str(pdata.get('visualTheme') or '').strip().lower()
+                if vt in ('copper', 'business', 'warm', 'magazine'):
+                    meta_theme = vt
+        except Exception:
+            pdata = None
+    else:
+        pdata = None
+
+    effective_theme = (a.theme or meta_theme or 'copper').strip().lower()
+
+    out = ['---',
+           f'title: {a.title}',
+           f'subtitle: {a.subtitle}',
+           f'author: {a.author}',
+           f'slug: {a.slug}',
+           f'themes: {a.themes}',
+           f'theme: {effective_theme}',
+           f'header: {a.header or a.title}']
+    if a.cover:
+        out.append(f'cover: {a.cover}')
+    if a.flyleaf_image:
+        out.append(f'flyleaf_image: {a.flyleaf_image}')
+    if a.flyleaf_caption and a.flyleaf_caption.strip():
+        cap = ' | '.join(p.strip() for p in re.split(r'\r?\n|\|', a.flyleaf_caption) if p.strip())
+        if cap:
+            out.append(f'flyleaf_caption: {cap}')
+    out += ['---', '']
+
+    if parts_src and os.path.exists(parts_src):
+        try:
+            if pdata is None:
+                with open(parts_src, encoding='utf-8') as pfh:
+                    pdata = json.load(pfh)
             plist = pdata if isinstance(pdata, list) else (pdata.get('parts') if isinstance(pdata, dict) else [])
             if isinstance(plist, list):
                 for item in plist:

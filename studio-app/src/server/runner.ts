@@ -10,7 +10,7 @@ import {
   syncBookSourceFrontMatter,
 } from './metadata.js';
 import { collectDeliverables } from './scanner.js';
-import type { BuildStepResult, CheckIssue } from './types.js';
+import type { BuildStepResult, CheckIssue, VisualTheme } from './types.js';
 import { exists, isDir, resolvePythonCommand, runPythonScript } from './utils.js';
 
 export async function buildDeliverable(params: {
@@ -23,6 +23,7 @@ export async function buildDeliverable(params: {
   slug?: string;
   filePrefix?: string;
   htmlPreset?: 'song' | 'magazine' | 'business' | 'warm';
+  visualTheme?: VisualTheme;
   pageSize?: 'a4' | 'b5' | '16k';
   cover?: string;
   flyleafImage?: string;
@@ -54,10 +55,20 @@ export async function buildDeliverable(params: {
   });
   const flyleafCaption = (params.flyleafCaption || '').trim();
   const prevMeta = await loadBookMeta(resolved);
+  const presetToVisual = (p?: string): VisualTheme =>
+    p === 'business' || p === 'warm' || p === 'magazine' ? p : 'copper';
+  const effectiveVisualTheme: VisualTheme =
+    params.visualTheme ??
+    (params.htmlPreset ? presetToVisual(params.htmlPreset) : undefined) ??
+    prevMeta.visualTheme ??
+    'copper';
+  const effectiveHtmlPreset =
+    params.htmlPreset || (effectiveVisualTheme === 'copper' ? 'song' : effectiveVisualTheme);
   await saveBookMeta(resolved, {
     author: params.author ?? prevMeta.author,
     flyleafImage: flyleafPath,
     flyleafCaption,
+    visualTheme: effectiveVisualTheme,
   });
   const steps: BuildStepResult[] = [];
 
@@ -94,7 +105,7 @@ export async function buildDeliverable(params: {
 
   if (want('docx')) {
     const outDocx = path.join(resolved, `${safePrefix}.docx`);
-    const args = ['--dir', 'drafts/', '--title', params.title, '--output', outDocx];
+    const args = ['--dir', 'drafts/', '--title', params.title, '--theme', effectiveVisualTheme, '--output', outDocx];
     if (params.subtitle) args.push('--subtitle', params.subtitle);
     if (params.author) args.push('--author', params.author);
     if (coverPath) args.push('--cover', coverPath);
@@ -129,7 +140,7 @@ export async function buildDeliverable(params: {
       '--output',
       outHtml,
       '--preset',
-      params.htmlPreset || 'song',
+      effectiveHtmlPreset,
     ];
     if (params.subtitle) args.push('--subtitle', params.subtitle);
     if (params.author) args.push('--author', params.author);
@@ -148,7 +159,7 @@ export async function buildDeliverable(params: {
     const pdfMdPath = path.join(resolved, 'book_source.md');
     let mdReady = await exists(pdfMdPath);
     if (!mdReady || params.regenPdfMd) {
-      const mdArgs = ['--dir', 'drafts/', '--title', params.title, '--output', pdfMdPath];
+      const mdArgs = ['--dir', 'drafts/', '--title', params.title, '--theme', effectiveVisualTheme, '--output', pdfMdPath];
       if (params.subtitle) mdArgs.push('--subtitle', params.subtitle);
       if (params.author) mdArgs.push('--author', params.author);
       if (params.slug) mdArgs.push('--slug', params.slug);
@@ -171,6 +182,7 @@ export async function buildDeliverable(params: {
         cover: coverPath,
         flyleafImage: flyleafPath,
         flyleafCaption,
+        visualTheme: effectiveVisualTheme,
       });
     }
 

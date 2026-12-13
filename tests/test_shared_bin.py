@@ -53,10 +53,10 @@ class SharedBinTests(unittest.TestCase):
                 out_dir = root / label
                 out_dir.mkdir()
                 cmds = [
-                    [sys.executable, str(bin_dir / 'make_docx.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.docx')],
+                    [sys.executable, str(bin_dir / 'make_docx.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--theme', 'business', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.docx')],
                     [sys.executable, str(bin_dir / 'make_epub.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.epub')],
-                    [sys.executable, str(bin_dir / 'make_html.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--brand-image', str(qr), '--brand-guide', '自定义引导|换行文案', '--strip-cites', '--output', str(out_dir / 'book.html')],
-                    [sys.executable, str(bin_dir / 'make_pdf_md.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.md')],
+                    [sys.executable, str(bin_dir / 'make_html.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--preset', 'business', '--brand-image', str(qr), '--brand-guide', '自定义引导|换行文案', '--strip-cites', '--output', str(out_dir / 'book.html')],
+                    [sys.executable, str(bin_dir / 'make_pdf_md.py'), '--dir', str(drafts), '--title', '测试书', '--author', '测试作者', '--theme', 'business', '--flyleaf-image', str(qr), '--flyleaf-caption', '扫码关注', '--strip-cites', '--output', str(out_dir / 'book.md')],
                 ]
                 for cmd in cmds:
                     res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
@@ -64,8 +64,10 @@ class SharedBinTests(unittest.TestCase):
 
                 html_txt = (out_dir / 'book.html').read_text(encoding='utf-8')
                 self.assertIn('自定义引导<br>换行文案', html_txt)
+                self.assertIn('data-preset="business"', html_txt)
                 self.assertNotIn('初壹书房', html_txt)
                 md_txt = (out_dir / 'book.md').read_text(encoding='utf-8')
+                self.assertIn('theme: business', md_txt)
                 self.assertIn('@part 第一编 基础', md_txt)
                 self.assertNotIn('【S001】', md_txt)
 

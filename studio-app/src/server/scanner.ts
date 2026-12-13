@@ -20,6 +20,8 @@ import type {
   BannedEntry,
   DeliverableFileInfo,
   DiscoveredProject,
+  OutlineChapterPlan,
+  OutlineComparisonResult,
   RequiredEntry,
   RosterEntry,
   SourceEntry,
@@ -166,6 +168,142 @@ export async function summarizeRoster(filePath: string) {
     else pending++;
   }
   return { exists: true, total: lines.length, publicCase, masked, fictional, pending };
+}
+
+function parseTargetCharsHint(text: string): number | undefined {
+  const mWan = text.match(/(?:约|目标|预计|篇幅)?\s*(\d+(?:\.\d+)?)\s*(?:-|~|–|至)?\s*(\d+(?:\.\d+)?)?\s*万字/);
+  if (mWan) {
+    const a = Number(mWan[1]);
+    const b = mWan[2] ? Number(mWan[2]) : a;
+    return Math.round(((a + b) / 2) * 10000);
+  }
+  const mK = text.match(/(?:约|目标|预计|篇幅)?\s*(\d+(?:\.\d+)?)\s*[kK]\s*字?/);
+  if (mK) {
+    return Math.round(Number(mK[1]) * 1000);
+  }
+  const mZi = text.match(/(?:约|目标|预计|篇幅)?\s*(\d{3,5})\s*(?:-|~|–|至)?\s*(\d{3,5})?\s*字/);
+  if (mZi) {
+    const a = Number(mZi[1]);
+    const b = mZi[2] ? Number(mZi[2]) : a;
+    if (a >= 300) return Math.round((a + b) / 2);
+  }
+  return undefined;
+}
+
+function normalizeChapterHeadingKey(s: string): string {
+  return s
+    .replace(/^#+\s*/, '')
+    .replace(/^[第\s]*\d+\s*[章讲课节回][：:\s.-]*/, '')
+    .replace(/^(?:序言?|自序|前言|引言|导言|后记|结语|尾声|附录)[：:\s.-]*/, '')
+    .replace(/[（(\[【][^）)\]】]*(?:字|万|k)[^）)\]】]*[）)\]】]/gi, '')
+    .replace(/[^\p{Script=Han}a-zA-Z0-9]+/gu, '')
+    .toLowerCase();
+}
+
+export async function parseOutlineComparison(
+  projectDir: string,
+  rootFiles: string[],
+  chapters: Array<{ file: string; title: string; chars: number }>,
+): Promise<OutlineComparisonResult> {
+  const outlineName = rootFiles.find((f) => /^(?:outline\.md|目录与大纲\.md|大纲\.md)$/i.test(f))
+    || rootFiles.find((f) => /大纲|outline/i.test(f) && /\.(md|txt)$/i.test(f));
+  if (!outlineName) {
+    return { hasOutline: false, totalPlanned: 0, matchedCount: 0, missingCount: 0, warningCount: 0, items: [] };
+  }
+  const outlinePath = path.join(projectDir, outlineName);
+  const raw = await fs.readFile(outlinePath, 'utf8').catch(() => '');
+  if (!raw.trim()) {
+    return { outlinePath, hasOutline: false, totalPlanned: 0, matchedCount: 0, missingCount: 0, warningCount: 0, items: [] };
+  }
+
+  const lines = raw.split(/\r?\n/);
+  const rawPlans: Array<{ chapterTitle: string; targetChars?: number; chapterNum?: number; isPreface?: boolean; isEpilogue?: boolean }> = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || /^#+\s*(?:目录|全书大纲|出版|定位|核心卖点|分部|第[一二三四五六七八九十\d]+编|第[一二三四五六七八九十\d]+部)\b/i.test(line)) {
+      continue;
+    }
+    const clean = line.replace(/^#{1,4}\s+/, '').replace(/^[-*]\s+/, '').trim();
+    const isChapterLine =
+      /^#{2,4}\s+(?:第\s*\d+\s*[章讲课节]|序言?|自序|前言|引言|后记|结语|尾声|Chapter\s+\d+)/i.test(line)
+      || /^(?:第\s*\d+\s*[章讲课节]|Chapter\s+\d+)[：:\s]/i.test(clean)
+      || /^(?:序言?|自序|前言|引言|后记|结语|尾声)(?:[：:\s（(]|$)/.test(clean);
+
+    if (!isChapterLine) continue;
+
+    // 避免同一章节重复提取
+    let targetChars = parseTargetCharsHint(clean);
+    if (!targetChars && i + 1 < lines.length) {
+      const nextLine = lines[i + 1].trim();
+      if (!/^#{1,4}\s+/.test(nextLine)) {
+        targetChars = parseTargetCharsHint(nextLine);
+      }
+    }
+    const numMatch = clean.match(/第\s*(\d+)\s*[章讲课节]|Chapter\s+(\d+)/i);
+    const chapterNum = numMatch ? Number(numMatch[1] || numMatch[2]) : undefined;
+    const isPreface = /^(?:序言?|自序|前言|引言)/.test(clean);
+    const isEpilogue = /^(?:后记|结语|尾声)/.test(clean);
+    const displayTitle = clean.replace(/[（(\[【]\s*(?:约|目标|预计|篇幅)?\s*\d+[^）)\]】]*字[^）)\]】]*[）)\]】]/g, '').trim();
+    if (!displayTitle) continue;
+    rawPlans.push({ chapterTitle: displayTitle, targetChars, chapterNum, isPreface, isEpilogue });
+  }
+
+  const usedFiles = new Set<string>();
+  const items: OutlineChapterPlan[] = rawPlans.map((plan) => {
+    const planKey = normalizeChapterHeadingKey(plan.chapterTitle);
+    let matched: { file: string; title: string; chars: number } | undefined;
+
+    // 1) 按序号 / 前言后记语义精确匹配
+    matched = chapters.find((c) => {
+      if (usedFiles.has(c.file)) return false;
+      const sem = getChapterSemanticKey(c.file);
+      if (plan.isPreface && sem === 'preface') return true;
+      if (plan.isEpilogue && sem === 'epilogue') return true;
+      if (plan.chapterNum && sem === `ch:${plan.chapterNum}`) return true;
+      return false;
+    });
+
+    // 2) 按标题标准化关键词匹配
+    if (!matched && planKey.length >= 2) {
+      matched = chapters.find((c) => {
+        if (usedFiles.has(c.file)) return false;
+        const cKey = normalizeChapterHeadingKey(c.title);
+        return cKey && (cKey.includes(planKey) || planKey.includes(cKey));
+      });
+    }
+
+    if (matched) usedFiles.add(matched.file);
+
+    const actualChars = matched ? matched.chars : 0;
+    let status: OutlineChapterPlan['status'] = matched ? 'matched' : 'missing';
+    let diffRatio: number | undefined;
+    if (matched && plan.targetChars && plan.targetChars > 0) {
+      diffRatio = Number((actualChars / plan.targetChars).toFixed(2));
+      if (diffRatio < 0.7) status = 'under';
+      else if (diffRatio > 1.3) status = 'over';
+    }
+
+    return {
+      chapterTitle: plan.chapterTitle,
+      targetChars: plan.targetChars,
+      matchedFile: matched?.file,
+      matchedTitle: matched?.title,
+      actualChars,
+      status,
+      diffRatio,
+    };
+  });
+
+  return {
+    outlinePath,
+    hasOutline: true,
+    totalPlanned: items.length,
+    matchedCount: items.filter((it) => it.status !== 'missing').length,
+    missingCount: items.filter((it) => it.status === 'missing').length,
+    warningCount: items.filter((it) => it.status === 'under' || it.status === 'over').length,
+    items,
+  };
 }
 
 export async function buildProjectOverview(projectDir: string) {
@@ -324,6 +462,7 @@ export async function buildProjectOverview(projectDir: string) {
 
   const bookMeta = await loadBookMeta(resolved);
   const namingCandidates = await parseNamingCandidates(resolved, rootFiles);
+  const outlineComparison = await parseOutlineComparison(resolved, rootFiles, chapters);
 
   return {
     projectDir: resolved,
@@ -336,6 +475,7 @@ export async function buildProjectOverview(projectDir: string) {
     lockedVersion,
     bookMeta,
     namingCandidates,
+    outlineComparison,
     status: {
       exists: Boolean(statusRaw),
       path: statusPath,

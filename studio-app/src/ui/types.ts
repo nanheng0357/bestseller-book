@@ -73,6 +73,47 @@ export interface NamingCandidate {
   sellingPoint: string;
 }
 
+export interface OutlineChapterPlan {
+  chapterTitle: string;
+  targetChars?: number;
+  matchedFile?: string;
+  matchedTitle?: string;
+  actualChars: number;
+  status: 'missing' | 'matched' | 'under' | 'over';
+  diffRatio?: number;
+}
+
+export interface OutlineComparisonResult {
+  outlinePath?: string;
+  hasOutline: boolean;
+  totalPlanned: number;
+  matchedCount: number;
+  missingCount: number;
+  warningCount: number;
+  items: OutlineChapterPlan[];
+}
+
+export interface GlobalReplaceMatch {
+  id: string;
+  file: string;
+  path: string;
+  lineNo: number;
+  beforeLine: string;
+  afterLine: string;
+  matchedText: string;
+  replacement: string;
+  ruleLabel?: string;
+}
+
+export interface BlurbPackage {
+  blurb200: string;
+  blurb50: string;
+  authorBio100: string;
+  rawMarkdown: string;
+  path: string;
+  exists: boolean;
+}
+
 export interface ProjectOverview {
   projectDir: string;
   projectName: string;
@@ -80,6 +121,7 @@ export interface ProjectOverview {
   lockedVersion?: 'v1' | 'v2';
   bookMeta?: BookMeta;
   namingCandidates?: NamingCandidate[];
+  outlineComparison?: OutlineComparisonResult;
   status: {
     exists: boolean;
     path: string;

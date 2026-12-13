@@ -28,6 +28,37 @@ from blocks import strip_cites as _strip_cites
 BOLD_RE = re.compile(r'\*\*(.+?)\*\*')
 GOLD = RGBColor(0xB8, 0x68, 0x2F)
 
+DOCX_THEMES = {
+    'copper': {
+        'accent_rgb': RGBColor(0xB8, 0x68, 0x2F),
+        'border_hex': 'B8682F',
+        'quote_bg': 'F7F2E8',
+        'warn_bg': 'FDF8EE',
+        'tbl_head_bg': 'F5F0E8',
+    },
+    'business': {
+        'accent_rgb': RGBColor(0x2F, 0x5D, 0x8A),
+        'border_hex': '2F5D8A',
+        'quote_bg': 'EEF2F6',
+        'warn_bg': 'F4F7FA',
+        'tbl_head_bg': 'E2E8EF',
+    },
+    'warm': {
+        'accent_rgb': RGBColor(0xA4, 0x71, 0x3A),
+        'border_hex': 'A4713A',
+        'quote_bg': 'FAF5EC',
+        'warn_bg': 'FDF6EE',
+        'tbl_head_bg': 'F4EBDD',
+    },
+    'magazine': {
+        'accent_rgb': RGBColor(0x8A, 0x5A, 0x2B),
+        'border_hex': 'B03A2E',
+        'quote_bg': 'F9F4EE',
+        'warn_bg': 'FCF2F0',
+        'tbl_head_bg': 'F2E9DF',
+    },
+}
+
 
 def set_font(run, east_asia='宋体', west='Times New Roman', size=12, bold=False,
              color=None):
@@ -113,7 +144,8 @@ def body_paragraph(doc, text, strip_cites):
     return p
 
 
-def example_block(doc, lines, strip_cites):
+def example_block(doc, lines, strip_cites, th=None):
+    th = th or DOCX_THEMES['copper']
     for t in lines:
         if strip_cites:
             t = _strip_cites(t)
@@ -121,11 +153,12 @@ def example_block(doc, lines, strip_cites):
         p.paragraph_format.first_line_indent = Pt(0)
         p.paragraph_format.space_after = Pt(2)
         add_runs(p, t)
-        set_shading(p, 'F7F2E8')
-        set_para_border(p, sides=('left',))
+        set_shading(p, th['quote_bg'])
+        set_para_border(p, color=th['border_hex'], sides=('left',))
 
 
-def warn_block(doc, lines, strip_cites):
+def warn_block(doc, lines, strip_cites, th=None):
+    th = th or DOCX_THEMES['copper']
     for i, t in enumerate(lines):
         if strip_cites:
             t = _strip_cites(t)
@@ -135,13 +168,14 @@ def warn_block(doc, lines, strip_cites):
         p.paragraph_format.first_line_indent = Pt(0)
         p.paragraph_format.space_after = Pt(2)
         add_runs(p, t)
-        set_shading(p, 'FDF8EE')
-        set_para_border(p, sides=('top', 'left', 'bottom', 'right'))
+        set_shading(p, th['warn_bg'])
+        set_para_border(p, color=th['border_hex'], sides=('top', 'left', 'bottom', 'right'))
 
 
-def add_table(doc, rows, strip_cites):
+def add_table(doc, rows, strip_cites, th=None):
     if not rows:
         return
+    th = th or DOCX_THEMES['copper']
     tb = doc.add_table(rows=len(rows), cols=len(rows[0]))
     tb.style = 'Table Grid'
     for ri, row in enumerate(rows):
@@ -155,7 +189,7 @@ def add_table(doc, rows, strip_cites):
             if ri == 0:
                 shading = OxmlElement('w:shd')
                 shading.set(qn('w:val'), 'clear')
-                shading.set(qn('w:fill'), 'F5F0E8')
+                shading.set(qn('w:fill'), th['tbl_head_bg'])
                 c._tc.get_or_add_tcPr().append(shading)
     doc.add_paragraph().paragraph_format.space_after = Pt(2)
 
@@ -180,6 +214,8 @@ def main():
     ap.add_argument('--cover', default='')
     ap.add_argument('--flyleaf-image', default='', help='扉页引导图片/二维码路径，可选')
     ap.add_argument('--flyleaf-caption', default='', help='扉页引导图片下方文案，可选')
+    ap.add_argument('--theme', default='copper', choices=['copper', 'business', 'warm', 'magazine'],
+                    help='出版视觉主题（copper/business/warm/magazine）')
     ap.add_argument('--strip-cites', action='store_true',
                     help='清除【S001】/【S-new-N】编辑标记(终稿交付用)')
     ap.add_argument('--output', required=True)
@@ -216,10 +252,11 @@ def main():
     t = doc.add_paragraph()
     t.alignment = WD_ALIGN_PARAGRAPH.CENTER
     set_font(t.add_run(a.title), east_asia='黑体', size=26, bold=True)
+    th = DOCX_THEMES.get(a.theme, DOCX_THEMES['copper'])
     if a.subtitle:
         st = doc.add_paragraph()
         st.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        set_font(st.add_run(a.subtitle), east_asia='黑体', size=16, color=GOLD)
+        set_font(st.add_run(a.subtitle), east_asia='黑体', size=16, color=th['accent_rgb'])
     au = doc.add_paragraph()
     au.alignment = WD_ALIGN_PARAGRAPH.CENTER
     set_font(au.add_run(a.author), east_asia='黑体', size=14)
@@ -268,16 +305,16 @@ def main():
 
         for kind, payload in parse_blocks(body_lines):
             if kind == 'warn':
-                warn_block(doc, payload, a.strip_cites)
+                warn_block(doc, payload, a.strip_cites, th)
             elif kind == 'quote':
-                example_block(doc, payload, a.strip_cites)
+                example_block(doc, payload, a.strip_cites, th)
             elif kind == 'figure':
                 alt, fsrc = payload
                 if not os.path.isabs(fsrc):
                     fsrc = os.path.join(a.dir, fsrc)
                 add_figure(doc, alt, fsrc)
             elif kind == 'table':
-                add_table(doc, payload, a.strip_cites)
+                add_table(doc, payload, a.strip_cites, th)
             elif kind in ('h2', 'h3'):
                 hp2 = doc.add_paragraph()
                 hp2.style = doc.styles['Heading 2']

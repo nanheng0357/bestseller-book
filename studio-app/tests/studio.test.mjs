@@ -166,19 +166,66 @@ test('MCP Studio end-to-end regression suite', async () => {
       report: chk.structuredContent.checkResult.toneReport,
     });
 
-    // 5. Delivery note generation & PDF build with @part
-    const pdfBuild = await callTool('build_deliverable', {
+    // 5. Delivery note generation & PDF + HTML build with @part and business theme
+    const allBuild = await callTool('build_deliverable', {
       project_dir: projDir,
       version: 'v2',
-      target: 'pdf',
+      target: 'all',
       title: '回归之书',
       subtitle: '模块化测试实践',
       author: '测试作者',
       regen_pdf_md: true,
     });
-    assert.equal(pdfBuild.structuredContent.buildResult.allOk, true);
+    assert.equal(allBuild.structuredContent.buildResult.allOk, true);
     const mdText = await fs.readFile(path.join(projDir, 'book_source.md'), 'utf8');
     assert.ok(mdText.includes('@part 第一编 架构'));
+    assert.ok(mdText.includes('theme: business'));
+
+    // 5b. P3 Module A: read_html_preview
+    const htmlDeliver = allBuild.structuredContent.buildResult.deliverables.find((d) => d.kind === 'html');
+    assert.ok(htmlDeliver?.exists);
+    const htmlPrev = await callTool('read_html_preview', {
+      project_dir: projDir,
+      file_path: htmlDeliver.path,
+    });
+    assert.ok(htmlPrev.structuredContent.content.includes('data-preset="business"'));
+
+    // 5c. P3 Module B: Global replace preview + apply + undo
+    await callTool('update_wordlist_entry', {
+      project_dir: projDir,
+      kind: 'terms',
+      action: 'add',
+      col1: '深度工作',
+      col2: 'DeepWork',
+    });
+    const scanTerms = await callTool('preview_global_replace', {
+      project_dir: projDir,
+      mode: 'terms',
+    });
+    assert.equal(scanTerms.structuredContent.totalMatches, 1);
+    const m = scanTerms.structuredContent.matches[0];
+    await callTool('apply_global_replace', {
+      project_dir: projDir,
+      edits: [{ file: m.file, lineNo: m.lineNo, beforeLine: m.beforeLine, afterLine: m.afterLine }],
+    });
+    const replacedDraft = await fs.readFile(path.join(projDir, 'drafts', '01-第一 章 测试.md'), 'utf8');
+    assert.ok(replacedDraft.includes('深度工作'));
+    assert.ok(!replacedDraft.includes('DeepWork'));
+
+    await callTool('undo_global_replace', { project_dir: projDir });
+    const restoredDraft = await fs.readFile(path.join(projDir, 'drafts', '01-第一 章 测试.md'), 'utf8');
+    assert.ok(restoredDraft.includes('DeepWork'));
+
+    // 5d. P3 Module C: blurb.md + Delivery note integration
+    await callTool('save_blurb', {
+      project_dir: projDir,
+      blurb200: '这是一段两百字左右的核心简介，聚焦深度专注力建设。',
+      blurb50: '一句话讲透如何重建高效专注力。',
+      author_bio100: '专注力研究与一线作者。',
+    });
+    const blurbRead = await callTool('read_blurb', { project_dir: projDir });
+    assert.equal(blurbRead.structuredContent.blurb.exists, true);
+    assert.ok(blurbRead.structuredContent.blurb.blurb50.includes('一句话讲透'));
 
     await callTool('generate_delivery_note', {
       project_dir: projDir,
@@ -187,7 +234,25 @@ test('MCP Studio end-to-end regression suite', async () => {
       version_label: 'v1.0',
     });
     const note = await fs.readFile(path.join(projDir, '交付说明.md'), 'utf8');
-    assert.ok(note.includes('《回归之书》') && note.includes('[待核实]'));
+    assert.ok(note.includes('《回归之书》') && note.includes('[待核实]') && note.includes('blurb.md'));
+
+    // 5e. P3 Module D: Outline comparison + Export ZIP archive
+    await fs.writeFile(
+      path.join(projDir, 'outline.md'),
+      '## 第1章 聚焦（约 6000 字）\n\n## 第2章 闭环方法（约 5000 字）\n',
+      'utf8',
+    );
+    const ov2 = await callTool('get_project_overview', { project_dir: projDir });
+    const oc = ov2.structuredContent.activeProject.outlineComparison;
+    assert.equal(oc.hasOutline, true);
+    assert.equal(oc.totalPlanned, 2);
+    assert.equal(oc.matchedCount, 1);
+    assert.equal(oc.missingCount, 1);
+
+    const zipRes = await callTool('export_project_archive', { project_dir: projDir, file_prefix: '回归之书' });
+    assert.equal(zipRes.structuredContent.archive.ok, true);
+    assert.ok(zipRes.structuredContent.archive.fileCount >= 8);
+    assert.ok(zipRes.structuredContent.archive.sizeBytes > 1000);
 
     // 6. Reset state
     await callTool('reset_studio_state', {});
