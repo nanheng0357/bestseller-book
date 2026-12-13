@@ -2,6 +2,7 @@ import { bindChartTooltips, buildDeliverablesSizeChartSvg, buildFlyleafPreviewCa
 import { openInlineEditor, readImageFileAsDataUrl } from '../modals.js';
 import { openBlurbEditorModal, openHtmlReaderModal } from '../p3modals.js';
 import { openEpubInspectorModal, openPdfInspectorModal } from '../p5modals.js';
+import { openPromoStudioModal } from '../p6modals.js';
 import {
   actions,
   app,
@@ -93,6 +94,7 @@ export function renderDeliverTab() {
         <strong>构建参数设置（输出至项目根目录）</strong>
         <div class="controls">
           <button id="btnEditBlurb" class="btn" type="button">配套简介 (blurb.md)</button>
+          <button id="btnOpenPromoStudio" class="btn" type="button">宣发物料与金句卡</button>
           <button id="btnGenDeliveryNote" class="btn" type="button" ${busy || state.generatingNote ? 'disabled' : ''}>
             ${state.generatingNote ? '生成说明中...' : p.artifacts.hasDeliveryNote ? '更新《交付说明.md》' : '生成《交付说明.md》'}
           </button>
@@ -517,6 +519,9 @@ export function renderDeliverTab() {
 
   document.getElementById('btnEditBlurb')?.addEventListener('click', () => {
     openBlurbEditorModal(p);
+  });
+  document.getElementById('btnOpenPromoStudio')?.addEventListener('click', () => {
+    openPromoStudioModal(p);
   });
 
   document.getElementById('btnExportMergedMd')?.addEventListener('click', async () => {

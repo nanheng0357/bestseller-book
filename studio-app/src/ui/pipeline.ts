@@ -1,4 +1,5 @@
 import { getProjectPendingAlerts, openInlineEditor } from './modals.js';
+import { evaluateStageGate } from './p6modals.js';
 import { actions, app, el, escapeHtml, sendPromptToChat, showBanner, state } from './state.js';
 import { STAGES } from './types.js';
 import type { ProjectOverview } from './types.js';
@@ -53,13 +54,33 @@ export function renderStageDetail() {
 
   const stageFiles = state.project?.stageFiles?.[st.id] ?? [];
   const candidates = st.id === '1' ? state.project?.namingCandidates ?? [] : [];
+  const gateEval = state.project ? evaluateStageGate(st.id, state.project) : null;
 
   box.classList.remove('hidden');
   box.innerHTML = `
     <div style="flex:1 1 280px; min-width:0;">
-      <div style="font-weight:600; margin-bottom:2px;">${escapeHtml(st.code)} · ${escapeHtml(st.name)}</div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:2px;">
+        <strong>${escapeHtml(st.code)} · ${escapeHtml(st.name)}</strong>
+        ${
+          gateEval
+            ? `<span class="badge ${gateEval.passed === gateEval.total ? 'badge-ok' : 'badge-copper'}">门禁达标 ${gateEval.passed} / ${gateEval.total}</span>`
+            : ''
+        }
+      </div>
       <div style="font-size:12px; color:var(--ink-soft);">${escapeHtml(st.summary)}</div>
       <div style="font-size:11px; color:var(--copper); margin-top:3px; font-weight:500;">${escapeHtml(st.gate)}</div>
+      ${
+        gateEval
+          ? `<div class="chips" style="margin-top:6px;">
+              ${gateEval.items
+                .map(
+                  (gi) =>
+                    `<span class="badge ${gi.ok ? 'badge-ok' : ''}">${gi.ok ? '✓' : '○'} ${escapeHtml(gi.label)}</span>`,
+                )
+                .join('')}
+            </div>`
+          : ''
+      }
       ${
         stageFiles.length > 0
           ? `<div class="chips" style="margin-top:7px;">

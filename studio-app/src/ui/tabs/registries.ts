@@ -1,4 +1,5 @@
 import { openGlobalReplaceModal } from '../p3modals.js';
+import { openBatchImportWordlistModal, openCloneConfigModal } from '../p6modals.js';
 import { actions, app, el, escapeHtml, openFileInAuxPane, sendPromptToChat, showBanner, state } from '../state.js';
 import type { ProjectRegistries } from '../types.js';
 
@@ -355,6 +356,8 @@ export function renderRegistriesTab() {
               : ''
           }
           <button id="btnToggleAddReg" class="btn" type="button">${state.regAddOpen ? '收起新增' : '+ 新增记录'}</button>
+          <button id="btnBatchImportReg" class="btn" type="button">批量粘贴导入</button>
+          <button id="btnCloneRegConfig" class="btn" type="button">从其他书复用</button>
           <button id="btnOpenRegFile" class="btn" type="button">打开原文件</button>
           <button id="btnRefreshReg" class="btn" type="button">刷新</button>
           ${
@@ -566,6 +569,12 @@ export function renderRegistriesTab() {
     openFileInAuxPane(targetPath);
   });
   el('btnRefreshReg').addEventListener('click', () => actions.fetchRegistries());
+  document.getElementById('btnBatchImportReg')?.addEventListener('click', () => {
+    openBatchImportWordlistModal(reg.projectDir, kind);
+  });
+  document.getElementById('btnCloneRegConfig')?.addEventListener('click', () => {
+    openCloneConfigModal(p);
+  });
   document.getElementById('btnTermsGlobalReplace')?.addEventListener('click', () => {
     openGlobalReplaceModal(reg.projectDir, 'terms');
   });

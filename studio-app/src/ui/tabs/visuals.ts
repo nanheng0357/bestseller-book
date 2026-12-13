@@ -1,4 +1,5 @@
-import { closeModal, openModal } from '../modals.js';
+import { closeModal, openModal, readImageFileAsDataUrl } from '../modals.js';
+import { openCleanUnusedImagesModal } from '../p6modals.js';
 import {
   actions,
   app,
@@ -308,6 +309,12 @@ export function renderVisualsTab() {
       <div class="subcard-title">
         <span>Nano Banana 3 出版级精装成品封面工作台</span>
         <div class="controls">
+          <input id="visUploadCoverFile" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" class="hidden" />
+          <input id="visUploadFigFile" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" class="hidden" />
+          <button id="btnUploadCoverImg" class="btn" type="button">上传本地封面</button>
+          <button id="btnUploadFigImg" class="btn" type="button">上传章节插图</button>
+          <button id="btnOptimizeImages" class="btn" type="button">图片瘦身压缩</button>
+          <button id="btnCleanUnusedImgs" class="btn" type="button">清理废图</button>
           <button id="btnRefreshVisuals" class="btn" type="button">刷新图库</button>
           <button id="btnGenCoverFull" class="btn btn-primary" type="button">Nano Banana 3 生成完整封面</button>
         </div>
@@ -427,6 +434,66 @@ export function renderVisualsTab() {
   `;
 
   el('btnRefreshVisuals').addEventListener('click', () => fetchVisualAssets());
+  el('btnUploadCoverImg').addEventListener('click', () => el<HTMLInputElement>('visUploadCoverFile').click());
+  el('btnUploadFigImg').addEventListener('click', () => el<HTMLInputElement>('visUploadFigFile').click());
+
+  const handleImgUpload = async (file: File | undefined, kind: 'cover' | 'fig') => {
+    if (!file) return;
+    try {
+      const b64 = await readImageFileAsDataUrl(file);
+      const res = await app.callServerTool({
+        name: 'upload_visual_image',
+        arguments: {
+          project_dir: v.projectDir,
+          image_base64: b64,
+          file_name: file.name,
+          kind,
+        },
+      });
+      const sc = res.structuredContent as { uploadResult?: { path: string; relToDrafts: string } } | undefined;
+      if (kind === 'cover' && sc?.uploadResult?.path) {
+        state.coverForm.cover = sc.uploadResult.path;
+        state.deliverForm.cover = sc.uploadResult.path;
+      }
+      showBanner(`已上传${kind === 'cover' ? '封面图并绑定' : '章节插图'}：${sc?.uploadResult?.relToDrafts || file.name}`);
+      await fetchVisualAssets(true);
+    } catch (err) {
+      showBanner(`上传图片失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  el<HTMLInputElement>('visUploadCoverFile').addEventListener('change', (e) => {
+    void handleImgUpload((e.target as HTMLInputElement).files?.[0], 'cover');
+  });
+  el<HTMLInputElement>('visUploadFigFile').addEventListener('change', (e) => {
+    void handleImgUpload((e.target as HTMLInputElement).files?.[0], 'fig');
+  });
+
+  el('btnOptimizeImages').addEventListener('click', async () => {
+    const btn = el<HTMLButtonElement>('btnOptimizeImages');
+    btn.disabled = true;
+    btn.textContent = '压缩优化中...';
+    try {
+      const res = await app.callServerTool({
+        name: 'optimize_project_images',
+        arguments: { project_dir: v.projectDir },
+      });
+      const sc = res.structuredContent as { optimizeResult?: { optimizedCount: number; savedBytes: number } } | undefined;
+      const opt = sc?.optimizeResult;
+      showBanner(
+        opt && opt.optimizedCount > 0
+          ? `图片瘦身完成：优化 ${opt.optimizedCount} 张图片，共节省 ${formatBytes(opt.savedBytes)}！`
+          : '全部图片均已在最佳体积范围内，无需额外压缩。',
+      );
+      await fetchVisualAssets();
+    } catch (err) {
+      showBanner(`图片优化失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '图片瘦身压缩';
+    }
+  });
+
+  el('btnCleanUnusedImgs').addEventListener('click', () => openCleanUnusedImagesModal(p, v));
   el('btnGenCoverFull').addEventListener('click', () => {
     const bookTitle = (v.coverMeta.title || state.project?.projectName || '本书').replace(/^[《「]|[》」]$/g, '');
     const subTitle = v.coverMeta.subtitle || '';

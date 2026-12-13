@@ -56,6 +56,15 @@ import {
   restoreDraftSnapshot,
   saveDraftSnapshot,
 } from './server/p5tools.js';
+import {
+  batchImportWordlist,
+  cleanUnusedImages,
+  cloneProjectConfig,
+  generatePromoKit,
+  optimizeProjectImages,
+  renderQuoteCard,
+  uploadVisualImage,
+} from './server/p6tools.js';
 import { buildProjectOverview, getProjectRegistries, scanProjects } from './server/scanner.js';
 import {
   assertInsideProject,
@@ -1906,6 +1915,172 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: `已从快照恢复 ${res.restoredCount} 个章节文件` }],
       structuredContent: { restoreResult: res, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'upload_visual_image',
+  {
+    title: '上传本地图片到 drafts/figs/（支持设为成品封面）',
+    description: '仅供 UI 调用：接收 Base64 图片并存入 drafts/figs/，当 kind=cover 时自动同步至 book_source.md',
+    inputSchema: {
+      project_dir: z.string(),
+      image_base64: z.string(),
+      file_name: z.string(),
+      kind: z.enum(['cover', 'fig']).default('fig'),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, image_base64, file_name, kind }) => {
+    const res = await uploadVisualImage({
+      projectDir: project_dir,
+      imageBase64: image_base64,
+      fileName: file_name,
+      kind,
+    });
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `已上传图片：${res.relToDrafts}` }],
+      structuredContent: { uploadResult: res, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'optimize_project_images',
+  {
+    title: '一键瘦身压缩项目配图与封面体积',
+    description: '仅供 UI 调用：使用 Pillow 对超尺寸图片进行出版级压缩优化并返回节省体积对比',
+    inputSchema: {
+      project_dir: z.string(),
+      max_width: z.number().int().min(800).max(3000).optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, max_width }) => {
+    const res = await optimizeProjectImages({ projectDir: project_dir, maxWidth: max_width });
+    return {
+      content: [{ type: 'text', text: `图片优化完成：共压缩 ${res.optimizedCount} 张，节省 ${Math.round(res.savedBytes / 1024)} KB` }],
+      structuredContent: { optimizeResult: res },
+    };
+  },
+);
+
+server.registerTool(
+  'clean_unused_images',
+  {
+    title: '安全清理未被任何章节引用的孤立废图',
+    description: '仅供 UI 调用：校验后删除 drafts/figs/ 下选定的未引用废图',
+    inputSchema: {
+      project_dir: z.string(),
+      file_paths: z.array(z.string()),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, file_paths }) => {
+    const res = await cleanUnusedImages({ projectDir: project_dir, filePaths: file_paths });
+    return {
+      content: [{ type: 'text', text: `已清理 ${res.deletedCount} 张未引用图片` }],
+      structuredContent: { cleanResult: res },
+    };
+  },
+);
+
+server.registerTool(
+  'batch_import_wordlist',
+  {
+    title: '批量粘贴导入词表与登记簿',
+    description: '仅供 UI 调用：按行解析、正则预检并去重导入至 sources/roster/terms/banned/required',
+    inputSchema: {
+      project_dir: z.string(),
+      kind: z.enum(['sources', 'roster', 'terms', 'banned', 'required']),
+      raw_text: z.string(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir, kind, raw_text }) => {
+    const res = await batchImportWordlist({ projectDir: project_dir, kind, rawText: raw_text });
+    const reg = await getProjectRegistries(path.resolve(project_dir));
+    const overview = await buildProjectOverview(path.resolve(project_dir));
+    return {
+      content: [{ type: 'text', text: `批量导入完成：新增 ${res.addedCount} 条，跳过重复 ${res.skippedDuplicates} 条` }],
+      structuredContent: { importResult: res, registries: reg, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'clone_project_config',
+  {
+    title: '从已有书籍项目复用词表与主题设定',
+    description: '仅供 UI 调用：合并导入源项目的词表文件，并可选同步 visualTheme 与字数目标配置',
+    inputSchema: {
+      target_project_dir: z.string(),
+      source_project_dir: z.string(),
+      include_wordlists: z.array(z.enum(['terms', 'banned', 'required', 'ai_flavor', 'jargon'])),
+      include_meta: z.boolean().default(true),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ target_project_dir, source_project_dir, include_wordlists, include_meta }) => {
+    const res = await cloneProjectConfig({
+      targetProjectDir: target_project_dir,
+      sourceProjectDir: source_project_dir,
+      includeWordlists: include_wordlists,
+      includeMeta: include_meta,
+    });
+    const reg = await getProjectRegistries(path.resolve(target_project_dir));
+    const overview = await buildProjectOverview(path.resolve(target_project_dir));
+    return {
+      content: [{ type: 'text', text: `已复用配置：${res.copiedFiles.join('、') || '仅主题配置'}` }],
+      structuredContent: { cloneResult: res, registries: reg, activeProject: overview },
+    };
+  },
+);
+
+server.registerTool(
+  'generate_promo_kit',
+  {
+    title: '生成新书宣发物料套件 (promo-kit.md)',
+    description: '仅供 UI 调用：汇总 blurb.md、章节目录与书名元数据生成腰封/详情页/朋友圈/口播开场白物料',
+    inputSchema: { project_dir: z.string() },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async ({ project_dir }) => {
+    const res = await generatePromoKit(project_dir);
+    return {
+      content: [{ type: 'text', text: `已生成宣发物料套件：${res.fileName}` }],
+      structuredContent: { promoKit: res },
+    };
+  },
+);
+
+server.registerTool(
+  'render_quote_card',
+  {
+    title: '本地渲染出版风 PNG 金句分享卡片',
+    description: '仅供 UI 调用：使用 Pillow 与出版字体生成 1080x1440 高清主题书摘分享卡片至 exports/promo/',
+    inputSchema: {
+      project_dir: z.string(),
+      quote_text: z.string().min(1),
+      author_note: z.string().optional(),
+      visual_theme: z.enum(['copper', 'business', 'warm', 'magazine']).optional(),
+      include_flyleaf_qr: z.boolean().optional(),
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  async (args) => {
+    const res = await renderQuoteCard({
+      projectDir: args.project_dir,
+      quoteText: args.quote_text,
+      authorNote: args.author_note,
+      visualTheme: args.visual_theme,
+      includeFlyleafQr: args.include_flyleaf_qr,
+    });
+    return {
+      content: [{ type: 'text', text: `已生成金句卡片：${res.fileName}` }],
+      structuredContent: { quoteCard: res },
     };
   },
 );

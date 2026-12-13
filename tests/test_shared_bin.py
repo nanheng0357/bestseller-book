@@ -33,6 +33,30 @@ class SharedBinTests(unittest.TestCase):
         ordered = sorted(['02-第10章.md', '00-前言.md', '01-第2章.md', '99-后记.md'], key=b_v2.chapter_sort_key)
         self.assertEqual(ordered, ['00-前言.md', '01-第2章.md', '02-第10章.md', '99-后记.md'])
 
+    def test_v1_v2_check_wrappers_and_common(self):
+        c_shared = load_module_from(SHARED_BIN / 'check_common.py', 'check_common')
+        c_v1 = load_module_from(V1_BIN / 'check.py', 'v1_check')
+        c_v2 = load_module_from(V2_BIN / 'check.py', 'v2_check')
+        for mod in (c_shared, c_v1, c_v2):
+            for sym in ('load_terms', 'load_banned', 'load_sources', 'check_sources', 'run_check_cli'):
+                self.assertTrue(hasattr(mod, sym), f'{mod} missing {sym}')
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            drafts = root / 'drafts'
+            drafts.mkdir()
+            (drafts / '01-第一章.md').write_text('# 第一章 测试\n\n为什么说这不是运气而是方法？【S001】\n', encoding='utf-8')
+            (root / 'sources.txt').write_text('S001 | 测试事实 | 文献A | 已核实\n', encoding='utf-8')
+            tone_json = root / 'tone.json'
+            r1 = subprocess.run([sys.executable, str(V1_BIN / 'check.py'), '--dir', str(drafts)], cwd=root, capture_output=True, text=True, encoding='utf-8')
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertNotIn('结构级去 AI 味指标', r1.stdout)
+            r2 = subprocess.run([sys.executable, str(V2_BIN / 'check.py'), '--dir', str(drafts), '--tone-json', str(tone_json)], cwd=root, capture_output=True, text=True, encoding='utf-8')
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn('结构级去 AI 味指标', r2.stdout)
+            self.assertTrue(tone_json.exists())
+            parsed = json.loads(tone_json.read_text(encoding='utf-8'))
+            self.assertEqual(parsed['totals']['fanan'], 1)
+
     def test_v1_and_v2_cli_wrappers_all_formats(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

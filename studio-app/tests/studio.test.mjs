@@ -372,6 +372,66 @@ test('MCP Studio end-to-end regression suite', async () => {
     const syncedParts = roRes.structuredContent.activeProject.bookMeta.parts[0].chapters;
     assert.ok(syncedParts.includes('02-第一章-聚焦重构.md'));
 
+    // 5l. P6 Module P/R/S: Upload, optimize & clean images, batch import, clone config, promo kit & quote card
+    const hugePngB64 = await new Promise((resolve, reject) => {
+      const py = spawn('python', [
+        '-c',
+        'import base64, io; from PIL import Image; b=io.BytesIO(); Image.new("RGB",(2200,1800),(180,140,100)).save(b,"PNG"); print("data:image/png;base64,"+base64.b64encode(b.getvalue()).decode())',
+      ]);
+      let out = '';
+      py.stdout.on('data', (d) => (out += d.toString()));
+      py.on('close', (c) => (c === 0 ? resolve(out.trim()) : reject(new Error('PIL failed'))));
+    });
+    const upRes = await callTool('upload_visual_image', {
+      project_dir: projDir,
+      image_base64: hugePngB64,
+      file_name: 'unused_pic.png',
+      kind: 'fig',
+    });
+    assert.equal(upRes.structuredContent.uploadResult.ok, true);
+
+    const optRes = await callTool('optimize_project_images', { project_dir: projDir, max_width: 1400 });
+    assert.ok(optRes.structuredContent.optimizeResult.optimizedCount >= 1);
+
+    const cleanRes = await callTool('clean_unused_images', {
+      project_dir: projDir,
+      file_paths: [upRes.structuredContent.uploadResult.path],
+    });
+    assert.equal(cleanRes.structuredContent.cleanResult.deletedCount, 1);
+
+    await assert.rejects(() =>
+      callTool('batch_import_wordlist', { project_dir: projDir, kind: 'banned', raw_text: 're:[broken' }),
+    );
+    const impRes = await callTool('batch_import_wordlist', {
+      project_dir: projDir,
+      kind: 'terms',
+      raw_text: '注意力=专注度,注意\n注意力=专注度,注意\n认知负荷=认知负担',
+    });
+    assert.equal(impRes.structuredContent.importResult.addedCount, 2);
+    assert.equal(impRes.structuredContent.importResult.skippedDuplicates, 1);
+
+    const projDir2 = path.join(tmpRoot, 'book2');
+    await callTool('init_book_project', { project_dir: projDir2, version: 'v2', brief: '第二本书' });
+    const cloneRes = await callTool('clone_project_config', {
+      target_project_dir: projDir2,
+      source_project_dir: projDir,
+      include_wordlists: ['terms'],
+      include_meta: true,
+    });
+    assert.ok(cloneRes.structuredContent.cloneResult.copiedFiles.length >= 1);
+    assert.equal(cloneRes.structuredContent.cloneResult.syncedMeta, true);
+
+    const promoRes = await callTool('generate_promo_kit', { project_dir: projDir });
+    assert.equal(promoRes.structuredContent.promoKit.ok, true);
+    const cardRes = await callTool('render_quote_card', {
+      project_dir: projDir,
+      quote_text: '结构决定输出上限，留白保护专注深度。',
+      visual_theme: 'business',
+      include_flyleaf_qr: true,
+    });
+    assert.equal(cardRes.structuredContent.quoteCard.ok, true);
+    assert.ok(cardRes.structuredContent.quoteCard.dataUrl.startsWith('data:image/png;base64,'));
+
     // 6. Reset state
     await callTool('reset_studio_state', {});
     const openFresh = await callTool('open_studio', {});
