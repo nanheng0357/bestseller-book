@@ -1194,6 +1194,21 @@ async function buildProjectOverview(projectDir) {
     const match = rootFiles.find((f) => pattern.test(f));
     return match ? path4.join(resolved, match) : null;
   };
+  const stageBriefFiles = Array.from(briefMap.values()).slice(0, 12).map((b) => ({
+    label: `\u7B80\u62A5\uFF1A${b.title.slice(0, 14)}`,
+    path: b.path,
+    exists: true
+  }));
+  const stageSampleDrafts = chapters.slice(0, 2).map((c) => ({
+    label: `\u6837\u7AE0\uFF1A${c.shortLabel || c.file}`,
+    path: c.path,
+    exists: true
+  }));
+  const stageDraftLinks = chapters.slice(0, 8).map((c) => ({
+    label: `${c.shortLabel ? `${c.shortLabel} ` : ""}${c.title.slice(0, 12)}`,
+    path: c.path,
+    exists: true
+  }));
   const stageFiles = {
     "0": [{ label: "\u9009\u9898\u7ACB\u9879\u4E66", path: findStageFile(/选题|立项|topic/i) || path4.join(resolved, "topic-brief.md"), exists: artifacts.hasTopicBrief }],
     "1": [{ label: "\u4E66\u540D\u5907\u9009\u6E05\u5355", path: findStageFile(/书名|naming|title/i) || path4.join(resolved, "naming-candidates.md"), exists: artifacts.hasTitleList }],
@@ -1201,9 +1216,18 @@ async function buildProjectOverview(projectDir) {
       { label: "\u76EE\u5F55\u4E0E\u5927\u7EB2", path: findStageFile(/大纲|目录|outline/i) || path4.join(resolved, "outline.md"), exists: artifacts.hasOutline },
       { label: "\u7406\u8BBA\u6846\u67B6\u8BF4\u660E\u4E66", path: path4.join(resolved, "framework.md"), exists: artifacts.hasFramework }
     ],
-    "3": [{ label: "\u5199\u4F5C\u89C4\u8303\u5361", path: findStageFile(/规范卡|style/i) || path4.join(resolved, "style-card.md"), exists: artifacts.hasStyleCard }],
-    "3.5": [{ label: "\u9879\u76EE\u72B6\u6001 (STATUS.md)", path: statusPath, exists: Boolean(statusRaw) }],
-    "4": [{ label: "\u9879\u76EE\u72B6\u6001 (STATUS.md)", path: statusPath, exists: Boolean(statusRaw) }],
+    "3": [
+      { label: "\u5199\u4F5C\u89C4\u8303\u5361", path: findStageFile(/规范卡|style/i) || path4.join(resolved, "style-card.md"), exists: artifacts.hasStyleCard },
+      ...stageSampleDrafts
+    ],
+    "3.5": [
+      { label: "\u9879\u76EE\u72B6\u6001 (STATUS.md)", path: statusPath, exists: Boolean(statusRaw) },
+      ...stageBriefFiles
+    ],
+    "4": [
+      { label: "\u9879\u76EE\u72B6\u6001 (STATUS.md)", path: statusPath, exists: Boolean(statusRaw) },
+      ...stageDraftLinks
+    ],
     "5": [
       { label: "\u5BA1\u7A3F\u62A5\u544A", path: findStageFile(/审稿报告|review[-_ ]?report/i) || path4.join(resolved, "review-report.md"), exists: artifacts.hasReviewReport },
       { label: "\u8BD5\u8BFB\u62A5\u544A", path: findStageFile(/试读报告|reader[-_ ]?report/i) || path4.join(resolved, "reader-report.md"), exists: artifacts.hasReaderReport },

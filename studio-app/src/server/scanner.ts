@@ -467,6 +467,24 @@ export async function buildProjectOverview(projectDir: string) {
     const match = rootFiles.find((f) => pattern.test(f));
     return match ? path.join(resolved, match) : null;
   };
+  const stageBriefFiles = Array.from(briefMap.values())
+    .slice(0, 12)
+    .map((b) => ({
+      label: `简报：${b.title.slice(0, 14)}`,
+      path: b.path,
+      exists: true,
+    }));
+  const stageSampleDrafts = chapters.slice(0, 2).map((c) => ({
+    label: `样章：${c.shortLabel || c.file}`,
+    path: c.path,
+    exists: true,
+  }));
+  const stageDraftLinks = chapters.slice(0, 8).map((c) => ({
+    label: `${c.shortLabel ? `${c.shortLabel} ` : ''}${c.title.slice(0, 12)}`,
+    path: c.path,
+    exists: true,
+  }));
+
   const stageFiles: Record<string, Array<{ label: string; path: string; exists: boolean }>> = {
     '0': [{ label: '选题立项书', path: findStageFile(/选题|立项|topic/i) || path.join(resolved, 'topic-brief.md'), exists: artifacts.hasTopicBrief }],
     '1': [{ label: '书名备选清单', path: findStageFile(/书名|naming|title/i) || path.join(resolved, 'naming-candidates.md'), exists: artifacts.hasTitleList }],
@@ -474,9 +492,18 @@ export async function buildProjectOverview(projectDir: string) {
       { label: '目录与大纲', path: findStageFile(/大纲|目录|outline/i) || path.join(resolved, 'outline.md'), exists: artifacts.hasOutline },
       { label: '理论框架说明书', path: path.join(resolved, 'framework.md'), exists: artifacts.hasFramework },
     ],
-    '3': [{ label: '写作规范卡', path: findStageFile(/规范卡|style/i) || path.join(resolved, 'style-card.md'), exists: artifacts.hasStyleCard }],
-    '3.5': [{ label: '项目状态 (STATUS.md)', path: statusPath, exists: Boolean(statusRaw) }],
-    '4': [{ label: '项目状态 (STATUS.md)', path: statusPath, exists: Boolean(statusRaw) }],
+    '3': [
+      { label: '写作规范卡', path: findStageFile(/规范卡|style/i) || path.join(resolved, 'style-card.md'), exists: artifacts.hasStyleCard },
+      ...stageSampleDrafts,
+    ],
+    '3.5': [
+      { label: '项目状态 (STATUS.md)', path: statusPath, exists: Boolean(statusRaw) },
+      ...stageBriefFiles,
+    ],
+    '4': [
+      { label: '项目状态 (STATUS.md)', path: statusPath, exists: Boolean(statusRaw) },
+      ...stageDraftLinks,
+    ],
     '5': [
       { label: '审稿报告', path: findStageFile(/审稿报告|review[-_ ]?report/i) || path.join(resolved, 'review-report.md'), exists: artifacts.hasReviewReport },
       { label: '试读报告', path: findStageFile(/试读报告|reader[-_ ]?report/i) || path.join(resolved, 'reader-report.md'), exists: artifacts.hasReaderReport },

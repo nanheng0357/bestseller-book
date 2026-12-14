@@ -7,6 +7,7 @@ import {
   openResetStudioConfirm,
 } from './ui/modals.js';
 import { openGlobalSearchModal } from './ui/p4modals.js';
+import { renderInlineMarkdownPreview } from './ui/editor.js';
 import { renderPipeline, renderTopState } from './ui/pipeline.js';
 import { actions, app, el, reqTokens, showBanner, state } from './ui/state.js';
 import { renderChaptersTab } from './ui/tabs/chapters.js';
@@ -100,11 +101,15 @@ async function loadProject(projectDir: string) {
     if (token !== reqTokens.project) return;
     const sc = res.structuredContent as { activeProject?: ProjectOverview } | undefined;
     if (sc?.activeProject) {
+      const sameProject = state.project?.projectDir === sc.activeProject.projectDir;
       state.project = sc.activeProject;
       if (sc.activeProject.lockedVersion) {
         state.version = sc.activeProject.lockedVersion;
       }
-      state.selectedStageId = null;
+      if (!sameProject) {
+        state.selectedStageId = null;
+        state.stagePreview = null;
+      }
       state.checkResult = null;
       state.registries = null;
       state.visuals = null;
@@ -239,6 +244,12 @@ function wireEvents() {
     if (state.project) loadProject(state.project.projectDir);
     else rescanProjects();
   });
+  el('btnAutoRefresh').addEventListener('click', () => {
+    state.autoRefresh = !state.autoRefresh;
+    renderTopState();
+    showBanner(state.autoRefresh ? '已开启自动刷新（每 5 秒及切回窗口静默同步）。' : '已暂停自动刷新，可点击左侧「刷新状态」手动更新。');
+    if (state.autoRefresh && state.project) void syncProjectSilently();
+  });
   el('btnResetStudio').addEventListener('click', openResetStudioConfirm);
   el('btnScan').addEventListener('click', rescanProjects);
   el('btnLoadPath').addEventListener('click', () => {
@@ -284,8 +295,131 @@ actions.switchTab = switchTab;
 actions.renderPipeline = renderPipeline;
 actions.openNewBookWizard = openNewBookWizard;
 
+let silentSyncInFlight = false;
+
+function computeProjectFingerprint(p: ProjectOverview): string {
+  return JSON.stringify({
+    dir: p.projectDir,
+    stage: p.currentStageId,
+    statusRaw: p.status.raw,
+    chars: p.stats.totalChars,
+    chCount: p.stats.chapterCount,
+    briefCount: p.stats.briefCount,
+    figCount: p.stats.figCount,
+    artifacts: p.artifacts,
+    stageFiles: p.stageFiles,
+    deliverables: (p.deliverables || []).map((d) => `${d.kind}:${d.fileName || ''}:${d.sizeBytes || 0}:${d.mtime || ''}`),
+    parts: p.bookMeta?.parts,
+    chapters: p.chapters.map((c) => `${c.file}:${c.chars}:${c.hasTodoMark}`),
+  });
+}
+
+async function syncProjectSilently() {
+  if (silentSyncInFlight || !state.autoRefresh || !state.project) return;
+  if (state.checking || state.buildingTarget) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (!el('modalBackdrop').classList.contains('hidden')) return;
+
+  const targetDir = state.project.projectDir;
+  const prevFingerprint = computeProjectFingerprint(state.project);
+  silentSyncInFlight = true;
+  try {
+    const res = await app.callServerTool({
+      name: 'get_project_overview',
+      arguments: { project_dir: targetDir, version: state.version },
+    });
+    if (state.project?.projectDir !== targetDir) return;
+    const sc = res.structuredContent as { activeProject?: ProjectOverview } | undefined;
+    if (!sc?.activeProject) return;
+
+    const nowTime = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    state.lastSyncedAt = nowTime;
+
+    let previewChanged = false;
+    const preview = state.stagePreview;
+    if (preview && preview.path && !preview.loading) {
+      try {
+        const fRes = await app.callServerTool({
+          name: 'read_project_file',
+          arguments: { project_dir: targetDir, file_path: preview.path },
+        });
+        const fsc = fRes.structuredContent as { exists: boolean; content: string } | undefined;
+        if (fsc && state.stagePreview?.path === preview.path) {
+          if (fsc.exists !== state.stagePreview.exists || fsc.content !== state.stagePreview.content) {
+            state.stagePreview.exists = fsc.exists;
+            state.stagePreview.content = fsc.content;
+            previewChanged = true;
+          }
+        }
+      } catch {
+        // 静默同步单文件失败时不打扰用户
+      }
+    }
+
+    const nextFingerprint = computeProjectFingerprint(sc.activeProject);
+    const projectChanged = nextFingerprint !== prevFingerprint;
+    if (projectChanged) {
+      state.project = sc.activeProject;
+      const mainArea = document.querySelector<HTMLElement>('.main-area');
+      const prevScroll = mainArea?.scrollTop ?? 0;
+      const activeId = document.activeElement?.id;
+      if (activeId === 'stageSuggestionInput' && state.stagePreview) {
+        // 用户正在填写修改建议时，只局部刷新顶栏和产物正文，不打断输入框焦点
+        renderTopState();
+        const bodyEl = document.getElementById('stagePreviewBody');
+        if (bodyEl && previewChanged) {
+          bodyEl.innerHTML = state.stagePreview.exists
+            ? /\.md$/i.test(state.stagePreview.path)
+              ? renderInlineMarkdownPreview(state.stagePreview.content)
+              : `<pre class="stage-raw-preview">${state.stagePreview.content.replace(/</g, '&lt;')}</pre>`
+            : `<div class="empty-state" style="padding:14px;">尚未生成该产物文件。</div>`;
+        }
+      } else {
+        renderAll();
+        if (mainArea) mainArea.scrollTop = prevScroll;
+      }
+
+      if (state.activeTab === 'registries' || state.activeTab === 'deliver') {
+        void fetchRegistries(false);
+      } else if (state.activeTab === 'visuals') {
+        void fetchVisualAssets(false);
+      }
+    } else if (previewChanged && state.stagePreview) {
+      const activeId = document.activeElement?.id;
+      const bodyEl = document.getElementById('stagePreviewBody');
+      if (bodyEl && activeId === 'stageSuggestionInput') {
+        bodyEl.innerHTML = state.stagePreview.exists
+          ? /\.md$/i.test(state.stagePreview.path)
+            ? renderInlineMarkdownPreview(state.stagePreview.content)
+            : `<pre class="stage-raw-preview">${state.stagePreview.content.replace(/</g, '&lt;')}</pre>`
+          : `<div class="empty-state" style="padding:14px;">尚未生成该产物文件。</div>`;
+      } else {
+        const mainArea = document.querySelector<HTMLElement>('.main-area');
+        const prevScroll = mainArea?.scrollTop ?? 0;
+        renderPipeline();
+        if (mainArea) mainArea.scrollTop = prevScroll;
+      }
+    } else {
+      renderTopState();
+    }
+  } catch {
+    // 后台静默同步失败不弹错打断操作
+  } finally {
+    silentSyncInFlight = false;
+  }
+}
+
 async function bootstrap() {
   wireEvents();
+  window.setInterval(() => {
+    void syncProjectSilently();
+  }, 5000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void syncProjectSilently();
+  });
+  window.addEventListener('focus', () => {
+    void syncProjectSilently();
+  });
 
   app.ontoolresult = (result) => {
     applyPayload(result.structuredContent as StudioPayload | undefined);

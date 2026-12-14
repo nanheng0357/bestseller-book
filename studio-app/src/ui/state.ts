@@ -27,6 +27,18 @@ export const state: {
   projects: DiscoveredProject[];
   project: ProjectOverview | null;
   selectedStageId: string | null;
+  autoRefresh: boolean;
+  lastSyncedAt: string;
+  stagePreview: {
+    stageId: string;
+    path: string;
+    label: string;
+    exists: boolean;
+    loading: boolean;
+    content: string;
+    error: string;
+    suggestion: string;
+  } | null;
   chartMode: 'bars' | 'cumulative';
   toneMetricTab: 'cv' | 'subhead' | 'dash';
   chapterSearch: string;
@@ -81,6 +93,9 @@ export const state: {
   projects: [],
   project: null,
   selectedStageId: null,
+  autoRefresh: true,
+  lastSyncedAt: '',
+  stagePreview: null,
   chartMode: 'bars',
   toneMetricTab: 'cv',
   chapterSearch: '',
@@ -227,6 +242,9 @@ export function resetClientStateToInitial() {
   state.projects = [];
   state.project = null;
   state.selectedStageId = null;
+  state.autoRefresh = true;
+  state.lastSyncedAt = '';
+  state.stagePreview = null;
   state.chartMode = 'bars';
   state.toneMetricTab = 'cv';
   state.chapterSearch = '';

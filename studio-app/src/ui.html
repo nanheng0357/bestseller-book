@@ -113,7 +113,13 @@
               </svg>
               <span id="alertBellCount" class="bell-dot hidden">0</span>
             </button>
-            <button id="btnRefresh" class="btn" type="button">刷新状态</button>
+            <div class="refresh-pill-group">
+              <button id="btnRefresh" class="btn" type="button" title="立即手动刷新项目状态">刷新状态</button>
+              <button id="btnAutoRefresh" class="btn btn-auto-refresh active" type="button" aria-pressed="true" title="每 5 秒及切回窗口时自动静默刷新">
+                <span class="auto-dot" aria-hidden="true"></span>
+                <span id="autoRefreshText">自动</span>
+              </button>
+            </div>
             <button id="btnResetStudio" class="btn btn-danger-soft" type="button" title="清空当前测试数据与缓存状态，恢复全新初始状态">一键初始化</button>
           </div>
         </div>

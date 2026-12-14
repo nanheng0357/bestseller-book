@@ -111,9 +111,9 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
 
     await h.click('#btnRefresh');
     await h.waitFor(
-      `(doc) => doc.body.innerText.includes('2 篇') || doc.querySelectorAll('#tab-overview svg').length >= 2`,
+      `(doc) => doc.querySelector('#sidebarSubtext')?.textContent?.includes('2 章已写')`,
       10000,
-      'refreshed overview charts',
+      'refreshed overview charts (2 chapters)',
     );
 
     // 校验概览 SVG 真实渲染非零尺寸且 Stage 流水线节点可展开
@@ -124,6 +124,55 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
       });
     }`);
     assert.ok(overviewSvgBoxes.length >= 2 && overviewSvgBoxes.every((b) => b.w > 0 && b.h > 0));
+
+    // 2b. 固定左侧栏独立滚动 + 自动刷新静默同步 + Stage 2 产物内嵌阅览与 AI 建议提交
+    const scrollCheck = await h.evalInStudio(`(doc) => {
+      const side = doc.querySelector('.sidebar');
+      const main = doc.querySelector('.main-area');
+      const topBefore = side.getBoundingClientRect().top;
+      main.scrollTop = 360;
+      const topAfter = side.getBoundingClientRect().top;
+      const scrolled = main.scrollTop;
+      main.scrollTop = 0;
+      return { topBefore, topAfter, scrolled };
+    }`);
+    assert.ok(scrollCheck.scrolled > 0, 'right main-area scrolled independently');
+    assert.ok(Math.abs(scrollCheck.topAfter - scrollCheck.topBefore) <= 1, 'left sidebar stayed fixed while main-area scrolled');
+
+    const autoRefreshInitial = await h.evalInStudio(`(doc) => doc.querySelector('#btnAutoRefresh')?.classList.contains('active')`);
+    assert.equal(autoRefreshInitial, true);
+
+    await h.click('[data-stage-id="2"]');
+    await h.waitFor(`(doc) => doc.querySelector('[data-stage-file-idx="0"]') !== null`, 5000, 'stage 2 artifact link');
+    await h.click('[data-stage-file-idx="0"]');
+    await h.waitFor(
+      `(doc) => doc.querySelector('#stagePreviewBody')?.innerText.includes('第一编 专注破局') && doc.querySelector('#stageSuggestionInput') !== null && doc.querySelector('#btnConfirmGate') !== null`,
+      8000,
+      'inline stage artifact preview and suggestion box',
+    );
+    await h.fill('#stageSuggestionInput', '请补充第三节实操检查清单。');
+    await h.click('#btnSubmitStageFeedback');
+    await h.waitFor(
+      `(doc, win) => Array.isArray(win.parent.__sentMessages) && win.parent.__sentMessages.length > 0`,
+      5000,
+      'AI revision prompt sent from stage feedback box',
+    );
+    const sentMsgs = await h.evalHost('window.__sentMessages');
+    const lastSentText = JSON.stringify(sentMsgs[sentMsgs.length - 1]);
+    assert.ok(lastSentText.includes('outline.md') && lastSentText.includes('请补充第三节实操检查清单'));
+
+    // 模拟磁盘文件被 AI 修改后触发窗口聚焦自动刷新，校验 Stage 预览自动更新
+    await fs.writeFile(
+      path.join(bookDir, 'outline.md'),
+      '# 全书大纲\n\n## 第一编 专注破局\n- 第1章 闭环方法（约 3000 字）\n- 第2章 节奏管理（约 3000 字）\n\n## 补充实战清单\n已根据建议补充。',
+      'utf8',
+    );
+    await h.evalInStudio(`(_doc, win) => { win.dispatchEvent(new Event('focus')); }`);
+    await h.waitFor(
+      `(doc) => doc.querySelector('#stagePreviewBody')?.innerText.includes('已根据建议补充')`,
+      8000,
+      'auto refresh updated inline preview on focus',
+    );
 
     await h.click('[data-stage-id="3"]');
     await h.waitFor(`(doc) => !doc.querySelector('#stageDetail').classList.contains('hidden')`, 5000, 'stage detail');

@@ -1,7 +1,7 @@
 import { closeModal, openModal } from './modals.js';
 import { actions, app, el, escapeHtml, openFileInAuxPane, showBanner, state } from './state.js';
 
-function renderInlineMarkdownPreview(mdText: string): string {
+export function renderInlineMarkdownPreview(mdText: string): string {
   const esc = escapeHtml;
   const fmtInline = (s: string) =>
     esc(s)
