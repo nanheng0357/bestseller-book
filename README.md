@@ -2,6 +2,33 @@
 
 本插件由原 Muse 平台《畅销书创作技能》完整迁移并适配为 **Antigravity 原生插件**，提供双版本技能规范（V1 / V2）与 **MCP App 可视化创作工作台（`bestseller-book_studio`）**。
 
+## 界面预览（Showcase）
+
+### 1. 创作控制台概览与数据图表
+> 固定柔雾鼠尾草绿侧栏 + Stage 0–6 门禁流水线 + 分章字数分布柱状图 + 项目成熟度五维雷达图 + 后台自动静默刷新
+
+![创作控制台概览与进度图表](docs/screenshots/01-overview-dashboard.png)
+
+### 2. 阶段产物右侧内嵌阅览与 AI 修改建议闭环
+> 点击任意阶段直接展开 Markdown 产物排版预览，底部填写修改意见可直发 AI 修订落盘，审阅无误后一键推进下一阶段
+
+![阶段产物内嵌阅览与AI修改建议](docs/screenshots/02-stage-artifact-review.png)
+
+### 3. 自由装帧封面工作台与双引擎插图画廊
+> AI 读稿自主设计 3:4 精装成品封面（支持换版重生成与意见微调重绘）+ 引擎 A（SVG 矢量 2x 信息图）& 引擎 B（Nano Banana 3 艺术隐喻/非文字图案）
+
+![自由装帧封面与双引擎配图画廊](docs/screenshots/03-visuals-cover-studio.png)
+
+### 4. 脚本审稿分级过滤与 6 维去 AI 味诊断矩阵
+> 高优问题/ERROR/AI味/钩子/术语分类筛选 + 翻案腔/顿号密度/长定语/句长 CV 阅读节奏曲线与分章热力矩阵
+
+![脚本审稿与6维去AI味诊断](docs/screenshots/04-check-and-tone.png)
+
+### 5. Stage 6 四端统一交付与版权扉页实时预览
+> 运行环境自检 + 版权扉页二维码与文案实时预览 + DOCX / EPUB / 精装 HTML / 铜金 PDF / 交付说明 / ZIP 归档 6 步一键终极发布
+
+![Stage 6 五件套交付中心](docs/screenshots/05-deliver-center.png)
+
 ## 核心能力体系
 
 * **`local-bestseller-book`（V1 主入口）**：触发「版本选择门」（新书先选定 V1 或 V2 并在全程锁定），支持按 V1 规则执行 Stage 0–6 全流程。
