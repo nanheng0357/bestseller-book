@@ -10,7 +10,7 @@ import {
   syncBookSourceFrontMatter,
 } from './metadata.js';
 import { collectDeliverables } from './scanner.js';
-import type { BuildStepResult, CheckIssue, VisualTheme } from './types.js';
+import type { BuildStepResult, CheckIssue, CheckIssueCategory, VisualTheme } from './types.js';
 import { exists, isDir, resolvePythonCommand, runPythonScript } from './utils.js';
 
 export async function buildDeliverable(params: {
@@ -329,7 +329,24 @@ export async function runCheckScript(params: {
     }
   }
 
+  const classifyCheckIssue = (level: 'ERROR' | 'WARNING' | 'INFO', text: string): CheckIssueCategory => {
+    if (level === 'ERROR') return 'error';
+    if (/AI味表达|翻案腔|结论提示冒号|段间衔接连环|同义重命名候选|领域黑话/.test(text)) return 'ai_flavor';
+    if (/开篇\d+字内未检测到钩子信号/.test(text)) return 'hook';
+    if (/术语别名|疑似未转中文的英文|引用"|sources\.txt|相邻引号段/.test(text)) return 'term';
+    if (/长句\d+字|顿号过密句|前置定语偏长句|破折号密度/.test(text)) return 'long_sentence';
+    return 'other';
+  };
+
   const issues: CheckIssue[] = [];
+  const categoryCounts: Record<CheckIssueCategory, number> = {
+    error: 0,
+    ai_flavor: 0,
+    hook: 0,
+    term: 0,
+    long_sentence: 0,
+    other: 0,
+  };
   let section: 'ERROR' | 'WARNING' | null = null;
   let parsedErrorCount: number | null = null;
   let parsedWarningCount: number | null = null;
@@ -359,7 +376,9 @@ export async function runCheckScript(params: {
 
     if (section && /^\s{2,}/.test(rawLine)) {
       const locMatch = trimmed.match(/^(.+?\.(?:md|txt))(?::(\d+))?(?=[:：\s])/i);
-      const issue: CheckIssue = { level: section, text: trimmed };
+      const category = classifyCheckIssue(section, trimmed);
+      categoryCounts[category] += 1;
+      const issue: CheckIssue = { level: section, category, text: trimmed };
       if (locMatch) {
         issue.fileName = locMatch[1].trim();
         if (locMatch[2]) issue.lineNo = Number(locMatch[2]);
@@ -368,13 +387,30 @@ export async function runCheckScript(params: {
     }
   }
 
+  // 优先保留全部 ERROR 与非长句高优 WARNING（避免被前几章长句刷屏截断），长句按章均匀抽样
+  const highPriority = issues.filter((it) => it.category !== 'long_sentence');
+  const longSents = issues.filter((it) => it.category === 'long_sentence');
+  const perFileLongCount = new Map<string, number>();
+  const sampledLongSents: CheckIssue[] = [];
+  for (const it of longSents) {
+    const key = it.fileName || '_global';
+    const cnt = perFileLongCount.get(key) ?? 0;
+    if (cnt < 6) {
+      sampledLongSents.push(it);
+      perFileLongCount.set(key, cnt + 1);
+    }
+    if (sampledLongSents.length >= 120) break;
+  }
+  const prioritizedIssues = [...highPriority.slice(0, 260), ...sampledLongSents];
+
   return {
     version: params.version,
     exitCode: runResult.code,
     passed: runResult.code === 0,
-    errorCount: parsedErrorCount ?? issues.filter((i) => i.level === 'ERROR').length,
+    errorCount: parsedErrorCount ?? categoryCounts.error,
     warningCount: parsedWarningCount ?? issues.filter((i) => i.level === 'WARNING').length,
-    issues: issues.slice(0, 200),
+    categoryCounts,
+    issues: prioritizedIssues,
     stdout: runResult.stdout,
     stderr: runResult.stderr,
     toneReport,

@@ -169,6 +169,70 @@ class SharedBinTests(unittest.TestCase):
             self.assertNotEqual(html_leak.returncode, 0)
             self.assertGreater(len(json.loads(html_leak.stdout)['citeLeaks']), 0)
 
+    def test_cross_plugin_pdf_build_and_check(self):
+        pdf_plugin_dir = PLUGIN_ROOT.parent / 'book-pdf-style' / 'skills' / 'local-book-pdf-style'
+        build_py = pdf_plugin_dir / 'build.py'
+        check_py = pdf_plugin_dir / 'bin' / 'check.py'
+        if not build_py.exists() or not check_py.exists():
+            self.skipTest('Sibling book-pdf-style plugin not present')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            drafts = root / 'drafts'
+            drafts.mkdir()
+            (drafts / '01-第一章-方法论.md').write_text(
+                '# 第一章 方法论\n\n这是经过验证的正文内容，包含一条引用标签【S001】。\n\n## 第一节 核心思路\n\n继续展开第二段正文。\n',
+                encoding='utf-8',
+            )
+            (drafts / '02-第二章-实战推进.md').write_text(
+                '# 第二章 实战推进\n\n本章承接上一章形成实战闭环。\n',
+                encoding='utf-8',
+            )
+            parts_json = root / 'book-meta.json'
+            parts_json.write_text(json.dumps({
+                'parts': [
+                    {
+                        'title': '第一编 底层方法',
+                        'chapters': ['01-第一章-方法论.md', '02-第二章-实战推进.md'],
+                        'lead': ['这是测试分编强钩子导语第一段。', '这是测试分编强钩子导语第二段。'],
+                    },
+                ],
+            }, ensure_ascii=False), encoding='utf-8')
+
+            book_md = root / 'book_source.md'
+            subprocess.run(
+                [
+                    sys.executable, str(V2_BIN / 'make_pdf_md.py'),
+                    '--dir', str(drafts),
+                    '--title', '跨插件联调测试',
+                    '--subtitle', '排版闭环验证',
+                    '--author', '测试作者',
+                    '--theme', 'copper',
+                    '--parts-json', str(parts_json),
+                    '--strip-cites',
+                    '--output', str(book_md),
+                ],
+                check=True, capture_output=True, text=True, encoding='utf-8',
+            )
+            md_text = book_md.read_text(encoding='utf-8')
+            self.assertIn('@part 第一编 底层方法', md_text)
+            self.assertIn('这是测试分编强钩子导语第一段', md_text)
+            self.assertNotIn('【S001】', md_text)
+
+            out_pdf = root / 'book_out.pdf'
+            build_res = subprocess.run(
+                [sys.executable, str(build_py), str(book_md), '-o', str(out_pdf), '--page-size', 'a4', '--strip-cites'],
+                capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(build_res.returncode, 0, f'book-pdf-style build.py failed:\n{build_res.stdout}\n{build_res.stderr}')
+            self.assertTrue(out_pdf.exists() and out_pdf.stat().st_size > 10240)
+
+            chk_res = subprocess.run(
+                [sys.executable, str(check_py), str(out_pdf), '--min-links', '1'],
+                capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(chk_res.returncode, 0, f'book-pdf-style check.py failed:\n{chk_res.stdout}\n{chk_res.stderr}')
+
 
 if __name__ == '__main__':
     unittest.main()

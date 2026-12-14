@@ -31,7 +31,8 @@ export const state: {
   toneMetricTab: 'cv' | 'subhead' | 'dash';
   chapterSearch: string;
   checkResult: CheckResult | null;
-  issueFilter: 'all' | 'ERROR' | 'WARNING';
+  issueFilter: 'high' | 'all' | 'ERROR' | 'ai_flavor' | 'hook' | 'term' | 'long_sentence';
+  issueGroupByFile: boolean;
   checking: boolean;
   canMessage: boolean;
   registries: ProjectRegistries | null;
@@ -84,7 +85,8 @@ export const state: {
   toneMetricTab: 'cv',
   chapterSearch: '',
   checkResult: null,
-  issueFilter: 'all',
+  issueFilter: 'high',
+  issueGroupByFile: true,
   checking: false,
   canMessage: false,
   registries: null,

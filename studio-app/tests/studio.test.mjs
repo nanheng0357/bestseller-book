@@ -658,6 +658,45 @@ test('MCP Studio end-to-end regression suite', async () => {
     assert.ok(dnRes.structuredContent.content.includes('保留自定义合规建议'));
     await assert.rejects(() => fs.access(path.join(projDir, '交付说明.md')));
 
+    // 5p. Batch 2 Module A & B: check categoryCounts / priority preservation + extract_parts_from_outline + advance_stage_gate
+    const lateAiChapter = path.join(projDir, 'drafts', '10-第十章-收官思考.md');
+    await fs.writeFile(
+      lateAiChapter,
+      '# 第十章 收官思考\n\n这是一段没有提问也没有数据的平铺引出段落，用来确保开篇触发钩子信号提示。\n\n不仅如此，总而言之，综上所述，不难发现这种规律在现实中屡见不鲜。值得注意的是一些表面现象背后的本质，这意味着我们必须换一个角度看问题。',
+      'utf8',
+    );
+    const catCheck = await callTool('run_check', { project_dir: projDir, version: 'v2' });
+    assert.ok(catCheck.structuredContent.checkResult.categoryCounts, 'categoryCounts returned');
+    assert.ok(
+      catCheck.structuredContent.checkResult.issues.some((iss) => iss.fileName === '10-第十章-收官思考.md' && iss.category && iss.category !== 'long_sentence'),
+      'late chapter high-priority AI/hook issue preserved',
+    );
+
+    await fs.writeFile(
+      path.join(projDir, 'outline.md'),
+      [
+        '# 全书大纲',
+        '',
+        '## 第一编 破局篇',
+        '- 第2章 闭环方法（约 3000 字）',
+        '- 第1章 聚焦重构（约 3000 字）',
+        '',
+        '## 第二编 升华篇',
+        '- 第10章 收官思考（约 3000 字）',
+      ].join('\n'),
+      'utf8',
+    );
+    const extractedParts = await callTool('extract_parts_from_outline', { project_dir: projDir, save: true });
+    assert.equal(extractedParts.structuredContent.extracted.totalParts, 2);
+    assert.equal(extractedParts.structuredContent.parts[0].title, '第一编 破局篇');
+    assert.deepEqual(extractedParts.structuredContent.parts[0].lead, [leadPara1, leadPara2], 'preserved existing lead on outline extract');
+    assert.ok(extractedParts.structuredContent.parts[1].chapters.includes('10-第十章-收官思考.md'));
+
+    await callTool('update_project_status', { project_dir: projDir, stage: 'Stage 0 选题立项' });
+    const gateRes = await callTool('advance_stage_gate', { project_dir: projDir, current_stage_id: '0' });
+    assert.equal(gateRes.structuredContent.gateResult.toStage, '1');
+    assert.equal(gateRes.structuredContent.activeProject.currentStageId, '1');
+
     // 6. Reset state
     await callTool('reset_studio_state', {});
     const openFresh = await callTool('open_studio', {});

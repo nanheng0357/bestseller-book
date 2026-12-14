@@ -18,8 +18,8 @@ import {
   saveBookMeta,
   syncBookSourceFrontMatter,
 } from '../metadata.js';
-import { updateProjectStatus } from '../p4tools.js';
-import { buildProjectOverview, scanProjects } from '../scanner.js';
+import { advanceStageGate, updateProjectStatus } from '../p4tools.js';
+import { buildProjectOverview, extractPartsFromOutline, scanProjects } from '../scanner.js';
 import { exists, isBookProjectDir, isDir, listDirInfo } from '../utils.js';
 
 export function registerProjectTools(server: McpServer) {
@@ -489,6 +489,84 @@ export function registerProjectTools(server: McpServer) {
       return {
         content: [{ type: 'text', text: `已更新 STATUS.md（${res.updatedAt}）` }],
         structuredContent: { statusUpdate: res, activeProject: overview },
+      };
+    },
+  );
+
+  server.registerTool(
+    'extract_parts_from_outline',
+    {
+      title: '从大纲自动识别分编与归属章节',
+      description: '仅供 UI 调用：解析 outline.md 中的编/部结构并匹配 drafts/ 章节，同时保留已有编导语 lead；可选自动保存至 book-meta.json',
+      inputSchema: {
+        project_dir: z.string(),
+        save: z.boolean().optional(),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async ({ project_dir, save }) => {
+      const resolved = path.resolve(project_dir);
+      if (!(await isDir(resolved))) throw new Error(`项目目录不存在: ${resolved}`);
+      const extracted = await extractPartsFromOutline(resolved);
+      const shouldSave = save !== false && extracted.parts.length > 0;
+      if (shouldSave) {
+        const cleanParts = extracted.parts.map((pt) => {
+          const lead = normalizePartLead(pt.lead);
+          return lead && lead.length > 0
+            ? { title: pt.title.trim(), chapters: pt.chapters, lead }
+            : { title: pt.title.trim(), chapters: pt.chapters };
+        });
+        await saveBookMeta(resolved, { parts: cleanParts });
+      }
+      const overview = await buildProjectOverview(resolved);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: extracted.hasOutline
+              ? `已从大纲识别 ${extracted.totalParts} 个分编（匹配 ${extracted.matchedChapters}/${extracted.totalPlannedInParts} 章节）${shouldSave ? '并已保存' : ''}`
+              : '未在项目根目录发现有效的大纲文件（outline.md）',
+          },
+        ],
+        structuredContent: {
+          extracted,
+          parts: extracted.parts,
+          saved: shouldSave,
+          activeProject: overview,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    'advance_stage_gate',
+    {
+      title: '确认阶段门禁并推进至下一阶段',
+      description: '仅供 UI 调用：直接更新 STATUS.md 当前阶段与下一步至下一阶段门禁',
+      inputSchema: {
+        project_dir: z.string(),
+        current_stage_id: z.string().optional(),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async ({ project_dir, current_stage_id }) => {
+      const resolved = path.resolve(project_dir);
+      if (!(await isDir(resolved))) throw new Error(`项目目录不存在: ${resolved}`);
+      const gateResult = await advanceStageGate({
+        projectDir: resolved,
+        currentStageId: current_stage_id,
+      });
+      const overview = await buildProjectOverview(resolved);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: gateResult.alreadyFinal
+              ? `项目已处于 ${gateResult.stageLabel}`
+              : `门禁通过：Stage ${gateResult.fromStage} → ${gateResult.stageLabel}`,
+          },
+        ],
+        structuredContent: { gateResult, activeProject: overview },
       };
     },
   );

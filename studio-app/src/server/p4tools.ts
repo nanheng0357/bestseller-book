@@ -622,3 +622,77 @@ export async function updateProjectStatus(params: {
   await fs.writeFile(statusPath, lines.join(eol), 'utf8');
   return { ok: true, updatedAt: today, path: statusPath };
 }
+
+const STAGE_TRANSITIONS: Record<string, { toStage: string; stageLabel: string; nextSteps: string }> = {
+  '0': {
+    toStage: '1',
+    stageLabel: 'Stage 1 书名命名',
+    nextSteps: '生成 3–5 个备选书名并在豆瓣/京东查重，拍板确定正式主副标题',
+  },
+  '1': {
+    toStage: '2',
+    stageLabel: 'Stage 2 目录大纲',
+    nextSteps: '设计全书编/章结构与每章核心主旨，输出 outline.md 与 framework.md',
+  },
+  '2': {
+    toStage: '3',
+    stageLabel: 'Stage 3 样章试写',
+    nextSteps: '试写第 1 章与另选 1 章样章，建立 style-card.md 与全书词表',
+  },
+  '3': {
+    toStage: '3.5',
+    stageLabel: 'Stage 3.5 章节简报',
+    nextSteps: '为全书各章生成一页施工简报（钩子、论点、案例与去AI动作）并冻结',
+  },
+  '3.5': {
+    toStage: '4',
+    stageLabel: 'Stage 4 全稿写作',
+    nextSteps: '按冻结简报写作全书各章至 drafts/，同步登记 sources.txt 与 roster.txt',
+  },
+  '4': {
+    toStage: '5',
+    stageLabel: 'Stage 5 审稿质检',
+    nextSteps: '运行 check.py 清零 ERROR，完成引文核对与 31 点去 AI 味终稿润色',
+  },
+  '5': {
+    toStage: '6',
+    stageLabel: 'Stage 6 排版交付',
+    nextSteps: '确认精装封面与章节配图，完成 DOCX/EPUB/HTML/铜金 PDF 五件套交付',
+  },
+  '6': {
+    toStage: '6',
+    stageLabel: 'Stage 6 排版交付',
+    nextSteps: '已处于最终交付阶段，完成全套检查与 ZIP 归档即可交付',
+  },
+};
+
+export async function advanceStageGate(params: {
+  projectDir: string;
+  currentStageId?: string;
+}): Promise<{
+  ok: boolean;
+  fromStage: string;
+  toStage: string;
+  stageLabel: string;
+  alreadyFinal: boolean;
+  updatedAt: string;
+  path: string;
+}> {
+  const fromStage = (params.currentStageId && STAGE_TRANSITIONS[params.currentStageId]) ? params.currentStageId : '0';
+  const next = STAGE_TRANSITIONS[fromStage];
+  const alreadyFinal = fromStage === '6';
+  const res = await updateProjectStatus({
+    projectDir: params.projectDir,
+    stage: next.stageLabel,
+    nextSteps: next.nextSteps,
+  });
+  return {
+    ok: res.ok,
+    fromStage,
+    toStage: next.toStage,
+    stageLabel: next.stageLabel,
+    alreadyFinal,
+    updatedAt: res.updatedAt,
+    path: res.path,
+  };
+}

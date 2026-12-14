@@ -118,9 +118,9 @@ export function renderStageDetail() {
     </div>
     <div class="controls">
       ${
-        state.canMessage && state.project
-          ? `<button id="btnConfirmGate" class="btn btn-primary" type="button">确认本阶段通过</button>
-             <button id="btnAskStage" class="btn" type="button">让 AI 推进/核对</button>`
+        state.project
+          ? `<button id="btnConfirmGate" class="btn btn-primary" type="button">${st.id === '6' ? '确认交付阶段就绪' : '确认本阶段通过 → 下一阶段'}</button>
+             ${state.canMessage ? '<button id="btnAskStage" class="btn" type="button">让 AI 推进/核对</button>' : ''}`
           : ''
       }
       <button id="btnCloseStage" class="btn" type="button">收起</button>
@@ -180,12 +180,44 @@ export function renderStageDetail() {
     });
   }
 
-  const btnGate = document.getElementById('btnConfirmGate');
+  const btnGate = document.getElementById('btnConfirmGate') as HTMLButtonElement | null;
   if (btnGate && state.project) {
-    btnGate.addEventListener('click', () => {
-      sendPromptToChat(
-        `我已在创作工坊确认 ${state.project!.projectDir} 的 ${st.code}（${st.name}）门禁通过，请更新 STATUS.md 并进入下一阶段。`,
-      );
+    btnGate.addEventListener('click', async () => {
+      if (!state.project) return;
+      btnGate.disabled = true;
+      const origLabel = btnGate.textContent || '';
+      btnGate.textContent = '更新 STATUS.md...';
+      try {
+        const res = await app.callServerTool({
+          name: 'advance_stage_gate',
+          arguments: {
+            project_dir: state.project.projectDir,
+            current_stage_id: st.id,
+          },
+        });
+        const sc = res.structuredContent as
+          | {
+              gateResult?: { fromStage: string; toStage: string; stageLabel: string; alreadyFinal: boolean };
+              activeProject?: ProjectOverview;
+            }
+          | undefined;
+        if (sc?.activeProject) {
+          state.project = sc.activeProject;
+        }
+        if (sc?.gateResult) {
+          state.selectedStageId = sc.gateResult.toStage;
+          showBanner(
+            sc.gateResult.alreadyFinal
+              ? `项目已处于 ${sc.gateResult.stageLabel}（最终阶段），已更新 STATUS.md。`
+              : `门禁通过：Stage ${sc.gateResult.fromStage} → ${sc.gateResult.stageLabel}（已同步写入 STATUS.md）。`,
+          );
+        }
+        actions.renderAll();
+      } catch (err) {
+        btnGate.disabled = false;
+        btnGate.textContent = origLabel;
+        showBanner(`推进阶段门禁失败：${err instanceof Error ? err.message : String(err)}`);
+      }
     });
   }
 }

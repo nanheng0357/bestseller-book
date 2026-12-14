@@ -287,9 +287,12 @@ export function openPartsManagerModal(p: ProjectOverview) {
   openModal(
     '全书 @part 分编与编导语编排器（同步四端导出）',
     `
-      <div class="subbar" style="margin-bottom:0;">
+      <div class="subbar" style="margin-bottom:0; flex-wrap:wrap;">
         <span style="font-size:12px; color:var(--ink-soft);">配置分编标题、归属章节与强钩子编导语（<code>lead</code>），保存后可一键同步生成 PDF / DOCX / EPUB / HTML 分部页。</span>
-        <button id="btnAddNewPart" class="btn" type="button">+ 新增分编</button>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button id="btnExtractPartsOutline" class="btn" type="button">从大纲一键同步分编</button>
+          <button id="btnAddNewPart" class="btn" type="button">+ 新增分编</button>
+        </div>
       </div>
       <div id="partsModalContent"></div>
     `,
@@ -299,6 +302,46 @@ export function openPartsManagerModal(p: ProjectOverview) {
     `,
   );
   renderBody();
+  el('btnExtractPartsOutline').addEventListener('click', async () => {
+    const btn = el<HTMLButtonElement>('btnExtractPartsOutline');
+    btn.disabled = true;
+    const prevText = btn.textContent || '';
+    btn.textContent = '识别中...';
+    try {
+      const res = await app.callServerTool({
+        name: 'extract_parts_from_outline',
+        arguments: { project_dir: p.projectDir, save: false },
+      });
+      const sc = res.structuredContent as
+        | {
+            extracted?: { hasOutline: boolean; totalParts: number; matchedChapters: number; totalPlannedInParts: number };
+            parts?: Array<{ title: string; chapters: string[]; lead?: string[] }>;
+          }
+        | undefined;
+      const synced = sc?.parts || [];
+      if (!sc?.extracted?.hasOutline || synced.length === 0) {
+        showBanner('未在 outline.md 中识别到“第X编 / PART X”结构，请检查大纲标题格式或手动新增。');
+        return;
+      }
+      // 保留用户在当前弹窗内尚未保存的编导语草稿
+      partsDraft = synced.map((np, idx) => {
+        const localMatch =
+          partsDraft.find((lp) => lp.title.trim() === np.title.trim()) ||
+          (partsDraft.length === synced.length ? partsDraft[idx] : undefined);
+        const lead = localMatch?.lead && localMatch.lead.length > 0 ? [...localMatch.lead] : np.lead ? [...np.lead] : [];
+        return { title: np.title, chapters: [...np.chapters], lead };
+      });
+      renderBody();
+      showBanner(
+        `已从大纲匹配 ${sc.extracted.totalParts} 编 · ${sc.extracted.matchedChapters}/${sc.extracted.totalPlannedInParts} 章节（保留已有导语），点击“保存分编与导语”生效。`,
+      );
+    } catch (err) {
+      showBanner(`从大纲识别分编失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  });
   el('btnAddNewPart').addEventListener('click', () => {
     partsDraft.push({ title: `第${partsDraft.length + 1}编 新分编`, chapters: [], lead: [] });
     renderBody();

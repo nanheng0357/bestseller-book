@@ -21,8 +21,11 @@ export interface DiscoveredProject {
 }
 
 
+export type CheckIssueCategory = 'error' | 'ai_flavor' | 'hook' | 'term' | 'long_sentence' | 'other';
+
 export interface CheckIssue {
   level: 'ERROR' | 'WARNING' | 'INFO';
+  category?: CheckIssueCategory;
   text: string;
   fileName?: string;
   lineNo?: number;

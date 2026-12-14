@@ -33,9 +33,26 @@ export function renderCheckTab() {
         ? '项目快照 (tone-before.json)'
         : '';
 
+  const counts = r?.categoryCounts;
+  const highCount = r
+    ? (counts
+        ? counts.error + counts.ai_flavor + counts.hook + counts.term + counts.other
+        : r.issues.filter((i) => i.category !== 'long_sentence').length)
+    : 0;
   const filteredIssues = r
-    ? r.issues.filter((i) => state.issueFilter === 'all' || i.level === state.issueFilter)
+    ? r.issues.filter((i) => {
+        if (state.issueFilter === 'all') return true;
+        if (state.issueFilter === 'high') return i.category !== 'long_sentence';
+        if (state.issueFilter === 'ERROR') return i.level === 'ERROR';
+        return i.category === state.issueFilter;
+      })
     : [];
+  const effectiveFiltered =
+    r && state.issueFilter === 'high' && filteredIssues.length === 0 && r.issues.length > 0
+      ? r.issues
+      : filteredIssues;
+  const showingAllFallback =
+    Boolean(r && state.issueFilter === 'high' && filteredIssues.length === 0 && r.issues.length > 0);
 
   const rcSaved = p.bookMeta?.reviewChecklist || {};
   const rcDone = REVIEW_CHECKLIST_ITEMS.filter((it) => Boolean(rcSaved[it.id])).length;
@@ -60,9 +77,13 @@ export function renderCheckTab() {
           ${
             r
               ? `<span class="badge ${r.passed ? 'badge-ok' : 'badge-err'}">${r.passed ? '退出码 0 (无 ERROR)' : `退出码 ${r.exitCode}`}</span>
+                 <button class="badge ${state.issueFilter === 'high' ? 'badge-copper' : ''}" data-filter-issue="high" style="cursor:pointer;">高优问题: ${highCount}</button>
                  <button class="badge badge-err" data-filter-issue="ERROR" style="cursor:pointer;">ERROR: ${r.errorCount}</button>
-                 <button class="badge badge-warn" data-filter-issue="WARNING" style="cursor:pointer;">WARNING: ${r.warningCount}</button>
-                 ${state.issueFilter !== 'all' ? `<button class="btn" data-filter-issue="all" type="button">显示全部</button>` : ''}`
+                 ${counts ? `<button class="badge ${state.issueFilter === 'ai_flavor' ? 'badge-copper' : 'badge-warn'}" data-filter-issue="ai_flavor" style="cursor:pointer;">AI味: ${counts.ai_flavor}</button>` : ''}
+                 ${counts ? `<button class="badge ${state.issueFilter === 'hook' ? 'badge-copper' : ''}" data-filter-issue="hook" style="cursor:pointer;">钩子: ${counts.hook}</button>` : ''}
+                 ${counts ? `<button class="badge ${state.issueFilter === 'term' ? 'badge-copper' : ''}" data-filter-issue="term" style="cursor:pointer;">术语/引用: ${counts.term}</button>` : ''}
+                 ${counts ? `<button class="badge ${state.issueFilter === 'long_sentence' ? 'badge-copper' : ''}" data-filter-issue="long_sentence" style="cursor:pointer;">长句/修辞: ${counts.long_sentence}</button>` : `<button class="badge badge-warn" data-filter-issue="WARNING" style="cursor:pointer;">WARNING: ${r.warningCount}</button>`}
+                 <button class="badge ${state.issueFilter === 'all' ? 'badge-copper' : ''}" data-filter-issue="all" style="cursor:pointer;">全部抽样 (${r.issues.length})</button>`
               : ''
           }
         </div>
@@ -114,14 +135,17 @@ export function renderCheckTab() {
         ? `
       <div class="subcard">
         <div class="subcard-title">
-          <span>审稿问题明细</span>
-          <span class="badge">${filteredIssues.length} 条</span>
+          <span>审稿问题明细${showingAllFallback ? '（高优项为 0，已自动展示长句/风格抽样）' : ''}</span>
+          <div class="controls">
+            <button id="btnToggleIssueGroup" class="btn" type="button" style="min-height:24px; padding:2px 9px; font-size:11px;">${state.issueGroupByFile ? '切为扁平列表' : '按章节折叠汇总'}</button>
+            <span class="badge">${effectiveFiltered.length} 条</span>
+          </div>
         </div>
         <div class="issue-list" style="margin-top:0;">
           ${
-            filteredIssues.length > 0
-              ? filteredIssues
-                  .map((issue, idx) => {
+            effectiveFiltered.length > 0
+              ? (() => {
+                  const renderIssueRow = (issue: typeof effectiveFiltered[number], origIdx: number) => {
                     const matchedChap = issue.fileName
                       ? p.chapters.find((c) => c.file === issue.fileName || c.file.endsWith(`/${issue.fileName}`))
                       : undefined;
@@ -133,7 +157,7 @@ export function renderCheckTab() {
                   <div class="controls" style="flex-shrink:0;">
                     ${
                       matchedChap
-                        ? `<button class="btn" data-edit-issue-idx="${idx}" type="button" style="min-height:24px; padding:2px 8px; font-size:11px;">
+                        ? `<button class="btn" data-edit-issue-idx="${origIdx}" type="button" style="min-height:24px; padding:2px 8px; font-size:11px;">
                             定位修改${issue.lineNo ? ` (L${issue.lineNo})` : ''}
                           </button>`
                         : ''
@@ -149,8 +173,34 @@ export function renderCheckTab() {
                   </div>
                 </div>
               `;
-                  })
-                  .join('')
+                  };
+                  if (!state.issueGroupByFile) {
+                    return effectiveFiltered.map((issue, idx) => renderIssueRow(issue, idx)).join('');
+                  }
+                  const groups = new Map<string, Array<{ issue: typeof effectiveFiltered[number]; idx: number }>>();
+                  effectiveFiltered.forEach((issue, idx) => {
+                    const gKey = issue.fileName || '全书级 / 登记簿提醒';
+                    const arr = groups.get(gKey) ?? [];
+                    arr.push({ issue, idx });
+                    groups.set(gKey, arr);
+                  });
+                  return Array.from(groups.entries())
+                    .map(([gName, items]) => {
+                      const hasErrOrHigh = items.some((x) => x.issue.level === 'ERROR' || x.issue.category !== 'long_sentence');
+                      return `
+                        <details ${hasErrOrHigh ? 'open' : ''} class="subcard" style="padding:8px 12px; margin-bottom:6px;">
+                          <summary style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; font-weight:700; font-size:12px;">
+                            <span>${escapeHtml(gName)}</span>
+                            <span class="badge ${items.some((x) => x.issue.level === 'ERROR') ? 'badge-err' : 'badge-copper'}">${items.length} 条</span>
+                          </summary>
+                          <div style="margin-top:8px;">
+                            ${items.map((x) => renderIssueRow(x.issue, x.idx)).join('')}
+                          </div>
+                        </details>
+                      `;
+                    })
+                    .join('');
+                })()
               : '<div class="empty-state" style="padding:14px;">当前筛选下暂无 ERROR 或 WARNING 条目。</div>'
           }
         </div>
@@ -200,13 +250,18 @@ export function renderCheckTab() {
   root.querySelectorAll<HTMLButtonElement>('[data-edit-issue-idx]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.editIssueIdx);
-      const issue = filteredIssues[idx];
+      const issue = effectiveFiltered[idx];
       if (!issue?.fileName) return;
       const chap = p.chapters.find((c) => c.file === issue.fileName || c.file.endsWith(`/${issue.fileName}`));
       if (chap) {
         openInlineEditor(chap.path, chap.title, { lineNo: issue.lineNo, note: issue.text });
       }
     });
+  });
+
+  document.getElementById('btnToggleIssueGroup')?.addEventListener('click', () => {
+    state.issueGroupByFile = !state.issueGroupByFile;
+    renderCheckTab();
   });
 
   root.querySelectorAll<HTMLButtonElement>('[data-whitelist-word]').forEach((btn) => {
@@ -238,7 +293,7 @@ export function renderCheckTab() {
 
   root.querySelectorAll<HTMLElement>('[data-filter-issue]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.issueFilter = (btn.dataset.filterIssue as 'all' | 'ERROR' | 'WARNING') || 'all';
+      state.issueFilter = (btn.dataset.filterIssue as typeof state.issueFilter) || 'high';
       renderCheckTab();
     });
   });
@@ -253,12 +308,11 @@ export function renderCheckTab() {
   const btnAskFix = document.getElementById('btnAskFix');
   if (btnAskFix && r) {
     btnAskFix.addEventListener('click', () => {
-      const sample = r.issues
-        .slice(0, 15)
-        .map((i) => `- ${i.text}`)
-        .join('\n');
+      const highList = r.issues.filter((i) => i.category !== 'long_sentence');
+      const targetSample = (highList.length > 0 ? highList : effectiveFiltered).slice(0, 15);
+      const sample = targetSample.map((i) => `- ${i.text}`).join('\n');
       sendPromptToChat(
-        `请根据 ${r.version.toUpperCase()} 的 check.py 审稿结果（ERROR ${r.errorCount} 条，WARNING ${r.warningCount} 条），逐条核查并修复项目 ${p.projectDir} 的 drafts/ 文稿：\n${sample}`,
+        `请根据 ${r.version.toUpperCase()} 的 check.py 审稿结果（ERROR ${r.errorCount} 条，高优项 ${highCount} 条，总 WARNING ${r.warningCount} 条），优先处理以下高优先级问题并修复项目 ${p.projectDir} 的 drafts/ 文稿：\n${sample}`,
       );
     });
   }

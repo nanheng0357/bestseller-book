@@ -64,7 +64,20 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
     const statusExists = await fs.access(path.join(bookDir, 'STATUS.md')).then(() => true, () => false);
     assert.equal(statusExists, true);
 
-    // 2. 注入两章含重复段/小节/引文/插图/口播稿，刷新项目
+    // 1b. Batch 2 Module B: 点击 Stage 0 门禁按钮直接推进至 Stage 1（如当前已自动展开则直接点门禁）
+    const stage0Collapsed = await h.evalInStudio(`(doc) => doc.querySelector('#stageDetail').classList.contains('hidden')`);
+    if (stage0Collapsed) {
+      await h.click('[data-stage-id="0"]');
+    }
+    await h.waitFor(`(doc) => doc.querySelector('#btnConfirmGate') !== null`, 5000, 'stage 0 gate button');
+    await h.click('#btnConfirmGate');
+    await h.waitFor(
+      `(doc) => doc.querySelector('#stageBadge')?.textContent?.includes('Stage 1')`,
+      8000,
+      'gate advanced directly to Stage 1',
+    );
+
+    // 2. 注入两章含重复段/小节/引文/插图/口播稿 + outline.md，刷新项目
     const dupPara = '换句话说，认知过载往往来源于频繁毫无保护的任务切换，这种注意力残留会持续削弱后续工作一小时内的深度推理质量。';
     await fs.writeFile(
       path.join(bookDir, 'drafts', '01-第一章-闭环方法.md'),
@@ -79,6 +92,11 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
     await fs.writeFile(
       path.join(bookDir, 'sources.txt'),
       '# 来源登记表\nS001 | 注意力残留效应实验结论 | Leroy 2009 | 已核实\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(bookDir, 'outline.md'),
+      '# 全书大纲\n\n## 第一编 专注破局\n- 第1章 闭环方法（约 3000 字）\n- 第2章 节奏管理（约 3000 字）\n',
       'utf8',
     );
     await fs.writeFile(path.join(bookDir, 'drafts', 'figs', 'diagram.png'), await makePngBuffer());
@@ -135,11 +153,17 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
     const ch1Disk = await fs.readFile(path.join(bookDir, 'drafts', '01-第一章-闭环方法.md'), 'utf8');
     assert.ok(ch1Disk.includes('核心洞见'));
 
-    // 4. 审稿 Tab + 跨章查重与口头禅透视 (Z2)
+    // 4. 审稿 Tab + Batch 2 告警分级筛选 + 跨章查重与口头禅透视 (Z2 + Module A)
     await h.click('.tab-btn[data-tab="check"]');
     await h.waitFor(`(doc) => !doc.querySelector('#tab-check').classList.contains('hidden')`, 5000, 'check tab');
     await h.click('#btnRunCheck');
-    await h.waitFor(`(doc) => doc.querySelectorAll('#tab-check .issue-row').length > 0`, 10000, 'check issues rendered');
+    await h.waitFor(
+      `(doc) => doc.querySelectorAll('#tab-check .issue-row').length > 0 && doc.querySelector('[data-filter-issue="high"]') !== null && doc.querySelector('[data-filter-issue="ai_flavor"]') !== null`,
+      10000,
+      'check issues & category pills rendered',
+    );
+    await h.click('[data-filter-issue="all"]');
+    await h.waitFor(`(doc) => doc.querySelectorAll('#tab-check .issue-row').length > 0`, 5000, 'all category filter');
 
     await h.click('#btnStyleDiagnostics');
     await h.waitFor(`(doc) => doc.querySelectorAll('[data-diag-tab]').length === 2`, 10000, 'style diagnostics modal');
@@ -205,7 +229,13 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
     await h.click('.tab-btn[data-tab="chapters"]');
     await h.waitFor(`(doc) => doc.querySelector('#btnManageParts') !== null`, 5000, 'chapters tab');
     await h.click('#btnManageParts');
-    await h.waitFor(`(doc) => doc.querySelector('[data-part-lead="0"]') !== null`, 5000, 'parts lead textarea');
+    await h.waitFor(`(doc) => doc.querySelector('#btnExtractPartsOutline') !== null`, 5000, 'extract parts button');
+    await h.click('#btnExtractPartsOutline');
+    await h.waitFor(
+      `(doc) => doc.querySelector('[data-part-title="0"]')?.value === '第一编 专注破局'`,
+      8000,
+      'parts synced from outline.md',
+    );
     await h.fill('[data-part-lead="0"]', 'E2E 编导语首段。\n\nE2E 编导语次段。');
     await h.click('#btnPartsSave');
     await h.waitFor(`(doc) => doc.querySelector('#modalBackdrop').classList.contains('hidden')`, 8000, 'parts lead saved');

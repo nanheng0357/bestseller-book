@@ -985,8 +985,54 @@ function parseTargetCharsHint(text) {
 function normalizeChapterHeadingKey(s) {
   return s.replace(/^#+\s*/, "").replace(/^[第\s]*\d+\s*[章讲课节回][：:\s.-]*/, "").replace(/^(?:序言?|自序|前言|引言|导言|后记|结语|尾声|附录)[：:\s.-]*/, "").replace(/[（(\[【][^）)\]】]*(?:字|万|k)[^）)\]】]*[）)\]】]/gi, "").replace(/[^\p{Script=Han}a-zA-Z0-9]+/gu, "").toLowerCase();
 }
+function findOutlineFileName(rootFiles) {
+  return rootFiles.find((f) => /^(?:outline\.md|目录与大纲\.md|大纲\.md)$/i.test(f)) || rootFiles.find((f) => /大纲|outline/i.test(f) && /\.(md|txt)$/i.test(f));
+}
+function parseOutlineChapterPlan(rawLine, nextRawLine) {
+  const line = rawLine.trim();
+  if (!line || /^#+\s*(?:目录|全书大纲|出版|定位|核心卖点|分部|第[一二三四五六七八九十\d]+编|第[一二三四五六七八九十\d]+部)\b/i.test(line)) {
+    return null;
+  }
+  const clean = line.replace(/^#{1,4}\s+/, "").replace(/^[-*]\s+/, "").trim();
+  const isChapterLine = /^#{2,4}\s+(?:第\s*\d+\s*[章讲课节]|序言?|自序|前言|引言|后记|结语|尾声|Chapter\s+\d+)/i.test(line) || /^(?:第\s*\d+\s*[章讲课节]|Chapter\s+\d+)[：:\s]/i.test(clean) || /^(?:序言?|自序|前言|引言|后记|结语|尾声)(?:[：:\s（(]|$)/.test(clean);
+  if (!isChapterLine) return null;
+  let targetChars = parseTargetCharsHint(clean);
+  if (!targetChars && nextRawLine) {
+    const nextLine = nextRawLine.trim();
+    if (!/^#{1,4}\s+/.test(nextLine)) {
+      targetChars = parseTargetCharsHint(nextLine);
+    }
+  }
+  const numMatch = clean.match(/第\s*(\d+)\s*[章讲课节]|Chapter\s+(\d+)/i);
+  const chapterNum = numMatch ? Number(numMatch[1] || numMatch[2]) : void 0;
+  const isPreface = /^(?:序言?|自序|前言|引言)/.test(clean);
+  const isEpilogue = /^(?:后记|结语|尾声)/.test(clean);
+  const displayTitle = clean.replace(/[（(\[【]\s*(?:约|目标|预计|篇幅)?\s*\d+[^）)\]】]*字[^）)\]】]*[）)\]】]/g, "").trim();
+  if (!displayTitle) return null;
+  return { chapterTitle: displayTitle, targetChars, chapterNum, isPreface, isEpilogue };
+}
+function matchChapterPlanToFile(plan, chapters, usedFiles) {
+  let matched = chapters.find((c) => {
+    if (usedFiles.has(c.file)) return false;
+    const sem = getChapterSemanticKey(c.file);
+    if (plan.isPreface && sem === "preface") return true;
+    if (plan.isEpilogue && sem === "epilogue") return true;
+    if (plan.chapterNum && sem === `ch:${plan.chapterNum}`) return true;
+    return false;
+  });
+  const planKey = normalizeChapterHeadingKey(plan.chapterTitle);
+  if (!matched && planKey.length >= 2) {
+    matched = chapters.find((c) => {
+      if (usedFiles.has(c.file)) return false;
+      const cKey = normalizeChapterHeadingKey(c.title);
+      return Boolean(cKey && (cKey.includes(planKey) || planKey.includes(cKey)));
+    });
+  }
+  if (matched) usedFiles.add(matched.file);
+  return matched;
+}
 async function parseOutlineComparison(projectDir, rootFiles, chapters) {
-  const outlineName = rootFiles.find((f) => /^(?:outline\.md|目录与大纲\.md|大纲\.md)$/i.test(f)) || rootFiles.find((f) => /大纲|outline/i.test(f) && /\.(md|txt)$/i.test(f));
+  const outlineName = findOutlineFileName(rootFiles);
   if (!outlineName) {
     return { hasOutline: false, totalPlanned: 0, matchedCount: 0, missingCount: 0, warningCount: 0, items: [] };
   }
@@ -998,48 +1044,12 @@ async function parseOutlineComparison(projectDir, rootFiles, chapters) {
   const lines = raw.split(/\r?\n/);
   const rawPlans = [];
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line || /^#+\s*(?:目录|全书大纲|出版|定位|核心卖点|分部|第[一二三四五六七八九十\d]+编|第[一二三四五六七八九十\d]+部)\b/i.test(line)) {
-      continue;
-    }
-    const clean = line.replace(/^#{1,4}\s+/, "").replace(/^[-*]\s+/, "").trim();
-    const isChapterLine = /^#{2,4}\s+(?:第\s*\d+\s*[章讲课节]|序言?|自序|前言|引言|后记|结语|尾声|Chapter\s+\d+)/i.test(line) || /^(?:第\s*\d+\s*[章讲课节]|Chapter\s+\d+)[：:\s]/i.test(clean) || /^(?:序言?|自序|前言|引言|后记|结语|尾声)(?:[：:\s（(]|$)/.test(clean);
-    if (!isChapterLine) continue;
-    let targetChars = parseTargetCharsHint(clean);
-    if (!targetChars && i + 1 < lines.length) {
-      const nextLine = lines[i + 1].trim();
-      if (!/^#{1,4}\s+/.test(nextLine)) {
-        targetChars = parseTargetCharsHint(nextLine);
-      }
-    }
-    const numMatch = clean.match(/第\s*(\d+)\s*[章讲课节]|Chapter\s+(\d+)/i);
-    const chapterNum = numMatch ? Number(numMatch[1] || numMatch[2]) : void 0;
-    const isPreface = /^(?:序言?|自序|前言|引言)/.test(clean);
-    const isEpilogue = /^(?:后记|结语|尾声)/.test(clean);
-    const displayTitle = clean.replace(/[（(\[【]\s*(?:约|目标|预计|篇幅)?\s*\d+[^）)\]】]*字[^）)\]】]*[）)\]】]/g, "").trim();
-    if (!displayTitle) continue;
-    rawPlans.push({ chapterTitle: displayTitle, targetChars, chapterNum, isPreface, isEpilogue });
+    const plan = parseOutlineChapterPlan(lines[i], lines[i + 1]);
+    if (plan) rawPlans.push(plan);
   }
   const usedFiles = /* @__PURE__ */ new Set();
   const items = rawPlans.map((plan) => {
-    const planKey = normalizeChapterHeadingKey(plan.chapterTitle);
-    let matched;
-    matched = chapters.find((c) => {
-      if (usedFiles.has(c.file)) return false;
-      const sem = getChapterSemanticKey(c.file);
-      if (plan.isPreface && sem === "preface") return true;
-      if (plan.isEpilogue && sem === "epilogue") return true;
-      if (plan.chapterNum && sem === `ch:${plan.chapterNum}`) return true;
-      return false;
-    });
-    if (!matched && planKey.length >= 2) {
-      matched = chapters.find((c) => {
-        if (usedFiles.has(c.file)) return false;
-        const cKey = normalizeChapterHeadingKey(c.title);
-        return cKey && (cKey.includes(planKey) || planKey.includes(cKey));
-      });
-    }
-    if (matched) usedFiles.add(matched.file);
+    const matched = matchChapterPlanToFile(plan, chapters, usedFiles);
     const actualChars = matched ? matched.chars : 0;
     let status = matched ? "matched" : "missing";
     let diffRatio;
@@ -1526,6 +1536,96 @@ async function getProjectRegistries(projectDir) {
       flyleafCaption: (frontMeta.flyleaf_caption || bookMeta.flyleafCaption || "").replace(/\s*\|\s*/g, "\n"),
       visualTheme: bookMeta.visualTheme || "copper"
     }
+  };
+}
+function normalizePartHeadingKey(title) {
+  return title.replace(/^[#*\s]+/, "").replace(/^(?:PART\s*[0-9IVXivx]+|第\s*[一二三四五六七八九十百\d]+\s*[编部篇](?:分)?|[上中下]篇)[：:\s、.—\-]*/i, "").replace(/[^\p{Script=Han}a-zA-Z0-9]+/gu, "").toLowerCase();
+}
+async function extractPartsFromOutline(projectDir) {
+  const resolved = path4.resolve(projectDir);
+  const rootFiles = await fs4.readdir(resolved).catch(() => []);
+  const outlineName = findOutlineFileName(rootFiles);
+  if (!outlineName) {
+    return { hasOutline: false, parts: [], totalParts: 0, totalPlannedInParts: 0, matchedChapters: 0 };
+  }
+  const outlinePath = path4.join(resolved, outlineName);
+  const raw = await fs4.readFile(outlinePath, "utf8").catch(() => "");
+  if (!raw.trim()) {
+    return { hasOutline: false, outlinePath, parts: [], totalParts: 0, totalPlannedInParts: 0, matchedChapters: 0 };
+  }
+  const draftsDir = path4.join(resolved, "drafts");
+  const chapters = [];
+  if (await isDir(draftsDir)) {
+    const dFiles = (await fs4.readdir(draftsDir)).filter((f) => /\.(md|txt)$/i.test(f)).sort(compareChapterNames);
+    for (const f of dFiles) {
+      const txt = await fs4.readFile(path4.join(draftsDir, f), "utf8").catch(() => "");
+      const stem = f.replace(/\.(md|txt)$/i, "");
+      chapters.push({ file: f, title: extractFirstHeading(txt, stem) });
+    }
+  }
+  const lines = raw.split(/\r?\n/);
+  const rawParts = [];
+  let currentPart = null;
+  const partHeaderRe = /^#{1,3}\s+(?:PART\s*[0-9IVXivx]+|第\s*[一二三四五六七八九十百\d]+\s*[编部篇](?:分)?|[上中下]篇)(?:$|[：:\s、.—\-（(])/i;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (partHeaderRe.test(line)) {
+      const cleanTitle = line.replace(/^#{1,3}\s+/, "").replace(/\*\*/g, "").replace(/[（(\[【]\s*(?:约|目标|预计|篇幅)?\s*\d+[^）)\]】]*字[^）)\]】]*[）)\]】]/g, "").trim();
+      if (cleanTitle) {
+        currentPart = { title: cleanTitle, planned: [] };
+        rawParts.push(currentPart);
+      }
+      continue;
+    }
+    if (currentPart) {
+      const plan = parseOutlineChapterPlan(line, lines[i + 1]);
+      if (plan) currentPart.planned.push(plan);
+    }
+  }
+  const existingMeta = await loadBookMeta(resolved);
+  const existingParts = existingMeta.parts || [];
+  const usedFiles = /* @__PURE__ */ new Set();
+  const usedExistingIdx = /* @__PURE__ */ new Set();
+  let matchedChapters = 0;
+  let totalPlannedInParts = 0;
+  const parts = rawParts.map((rp, pIdx) => {
+    totalPlannedInParts += rp.planned.length;
+    const chapFiles = [];
+    for (const plan of rp.planned) {
+      const matched = matchChapterPlanToFile(plan, chapters, usedFiles);
+      if (matched) {
+        chapFiles.push(matched.file);
+        matchedChapters++;
+      }
+    }
+    const newKey = normalizePartHeadingKey(rp.title);
+    let matchedIdx = existingParts.findIndex((ep, idx) => !usedExistingIdx.has(idx) && ep.title.trim() === rp.title.trim());
+    if (matchedIdx < 0 && newKey.length >= 2) {
+      matchedIdx = existingParts.findIndex((ep, idx) => {
+        if (usedExistingIdx.has(idx)) return false;
+        const oldKey = normalizePartHeadingKey(ep.title);
+        return Boolean(oldKey && (oldKey === newKey || oldKey.includes(newKey) || newKey.includes(oldKey)));
+      });
+    }
+    if (matchedIdx < 0 && existingParts.length === rawParts.length && !usedExistingIdx.has(pIdx)) {
+      matchedIdx = pIdx;
+    }
+    let preservedLead;
+    if (matchedIdx >= 0) {
+      usedExistingIdx.add(matchedIdx);
+      const lead = existingParts[matchedIdx]?.lead;
+      if (lead && lead.length > 0) preservedLead = [...lead];
+    }
+    return preservedLead ? { title: rp.title, chapters: chapFiles, lead: preservedLead } : { title: rp.title, chapters: chapFiles };
+  });
+  return {
+    hasOutline: true,
+    outlinePath,
+    parts,
+    totalParts: parts.length,
+    totalPlannedInParts,
+    matchedChapters
   };
 }
 
@@ -2023,6 +2123,67 @@ async function updateProjectStatus(params) {
   upsertLine("\u5907\u6CE8", params.notes);
   await fs5.writeFile(statusPath, lines.join(eol), "utf8");
   return { ok: true, updatedAt: today, path: statusPath };
+}
+var STAGE_TRANSITIONS = {
+  "0": {
+    toStage: "1",
+    stageLabel: "Stage 1 \u4E66\u540D\u547D\u540D",
+    nextSteps: "\u751F\u6210 3\u20135 \u4E2A\u5907\u9009\u4E66\u540D\u5E76\u5728\u8C46\u74E3/\u4EAC\u4E1C\u67E5\u91CD\uFF0C\u62CD\u677F\u786E\u5B9A\u6B63\u5F0F\u4E3B\u526F\u6807\u9898"
+  },
+  "1": {
+    toStage: "2",
+    stageLabel: "Stage 2 \u76EE\u5F55\u5927\u7EB2",
+    nextSteps: "\u8BBE\u8BA1\u5168\u4E66\u7F16/\u7AE0\u7ED3\u6784\u4E0E\u6BCF\u7AE0\u6838\u5FC3\u4E3B\u65E8\uFF0C\u8F93\u51FA outline.md \u4E0E framework.md"
+  },
+  "2": {
+    toStage: "3",
+    stageLabel: "Stage 3 \u6837\u7AE0\u8BD5\u5199",
+    nextSteps: "\u8BD5\u5199\u7B2C 1 \u7AE0\u4E0E\u53E6\u9009 1 \u7AE0\u6837\u7AE0\uFF0C\u5EFA\u7ACB style-card.md \u4E0E\u5168\u4E66\u8BCD\u8868"
+  },
+  "3": {
+    toStage: "3.5",
+    stageLabel: "Stage 3.5 \u7AE0\u8282\u7B80\u62A5",
+    nextSteps: "\u4E3A\u5168\u4E66\u5404\u7AE0\u751F\u6210\u4E00\u9875\u65BD\u5DE5\u7B80\u62A5\uFF08\u94A9\u5B50\u3001\u8BBA\u70B9\u3001\u6848\u4F8B\u4E0E\u53BBAI\u52A8\u4F5C\uFF09\u5E76\u51BB\u7ED3"
+  },
+  "3.5": {
+    toStage: "4",
+    stageLabel: "Stage 4 \u5168\u7A3F\u5199\u4F5C",
+    nextSteps: "\u6309\u51BB\u7ED3\u7B80\u62A5\u5199\u4F5C\u5168\u4E66\u5404\u7AE0\u81F3 drafts/\uFF0C\u540C\u6B65\u767B\u8BB0 sources.txt \u4E0E roster.txt"
+  },
+  "4": {
+    toStage: "5",
+    stageLabel: "Stage 5 \u5BA1\u7A3F\u8D28\u68C0",
+    nextSteps: "\u8FD0\u884C check.py \u6E05\u96F6 ERROR\uFF0C\u5B8C\u6210\u5F15\u6587\u6838\u5BF9\u4E0E 31 \u70B9\u53BB AI \u5473\u7EC8\u7A3F\u6DA6\u8272"
+  },
+  "5": {
+    toStage: "6",
+    stageLabel: "Stage 6 \u6392\u7248\u4EA4\u4ED8",
+    nextSteps: "\u786E\u8BA4\u7CBE\u88C5\u5C01\u9762\u4E0E\u7AE0\u8282\u914D\u56FE\uFF0C\u5B8C\u6210 DOCX/EPUB/HTML/\u94DC\u91D1 PDF \u4E94\u4EF6\u5957\u4EA4\u4ED8"
+  },
+  "6": {
+    toStage: "6",
+    stageLabel: "Stage 6 \u6392\u7248\u4EA4\u4ED8",
+    nextSteps: "\u5DF2\u5904\u4E8E\u6700\u7EC8\u4EA4\u4ED8\u9636\u6BB5\uFF0C\u5B8C\u6210\u5168\u5957\u68C0\u67E5\u4E0E ZIP \u5F52\u6863\u5373\u53EF\u4EA4\u4ED8"
+  }
+};
+async function advanceStageGate(params) {
+  const fromStage = params.currentStageId && STAGE_TRANSITIONS[params.currentStageId] ? params.currentStageId : "0";
+  const next = STAGE_TRANSITIONS[fromStage];
+  const alreadyFinal = fromStage === "6";
+  const res = await updateProjectStatus({
+    projectDir: params.projectDir,
+    stage: next.stageLabel,
+    nextSteps: next.nextSteps
+  });
+  return {
+    ok: res.ok,
+    fromStage,
+    toStage: next.toStage,
+    stageLabel: next.stageLabel,
+    alreadyFinal,
+    updatedAt: res.updatedAt,
+    path: res.path
+  };
 }
 
 // src/server/p8tools.ts
@@ -3678,7 +3839,23 @@ async function runCheckScript(params) {
       await fs9.unlink(toneJsonPath).catch(() => void 0);
     }
   }
+  const classifyCheckIssue = (level, text) => {
+    if (level === "ERROR") return "error";
+    if (/AI味表达|翻案腔|结论提示冒号|段间衔接连环|同义重命名候选|领域黑话/.test(text)) return "ai_flavor";
+    if (/开篇\d+字内未检测到钩子信号/.test(text)) return "hook";
+    if (/术语别名|疑似未转中文的英文|引用"|sources\.txt|相邻引号段/.test(text)) return "term";
+    if (/长句\d+字|顿号过密句|前置定语偏长句|破折号密度/.test(text)) return "long_sentence";
+    return "other";
+  };
   const issues = [];
+  const categoryCounts = {
+    error: 0,
+    ai_flavor: 0,
+    hook: 0,
+    term: 0,
+    long_sentence: 0,
+    other: 0
+  };
   let section = null;
   let parsedErrorCount = null;
   let parsedWarningCount = null;
@@ -3703,7 +3880,9 @@ async function runCheckScript(params) {
     }
     if (section && /^\s{2,}/.test(rawLine)) {
       const locMatch = trimmed.match(/^(.+?\.(?:md|txt))(?::(\d+))?(?=[:：\s])/i);
-      const issue = { level: section, text: trimmed };
+      const category = classifyCheckIssue(section, trimmed);
+      categoryCounts[category] += 1;
+      const issue = { level: section, category, text: trimmed };
       if (locMatch) {
         issue.fileName = locMatch[1].trim();
         if (locMatch[2]) issue.lineNo = Number(locMatch[2]);
@@ -3711,13 +3890,28 @@ async function runCheckScript(params) {
       issues.push(issue);
     }
   }
+  const highPriority = issues.filter((it) => it.category !== "long_sentence");
+  const longSents = issues.filter((it) => it.category === "long_sentence");
+  const perFileLongCount = /* @__PURE__ */ new Map();
+  const sampledLongSents = [];
+  for (const it of longSents) {
+    const key = it.fileName || "_global";
+    const cnt = perFileLongCount.get(key) ?? 0;
+    if (cnt < 6) {
+      sampledLongSents.push(it);
+      perFileLongCount.set(key, cnt + 1);
+    }
+    if (sampledLongSents.length >= 120) break;
+  }
+  const prioritizedIssues = [...highPriority.slice(0, 260), ...sampledLongSents];
   return {
     version: params.version,
     exitCode: runResult.code,
     passed: runResult.code === 0,
-    errorCount: parsedErrorCount ?? issues.filter((i) => i.level === "ERROR").length,
+    errorCount: parsedErrorCount ?? categoryCounts.error,
     warningCount: parsedWarningCount ?? issues.filter((i) => i.level === "WARNING").length,
-    issues: issues.slice(0, 200),
+    categoryCounts,
+    issues: prioritizedIssues,
     stdout: runResult.stdout,
     stderr: runResult.stderr,
     toneReport
@@ -5704,6 +5898,76 @@ function registerProjectTools(server2) {
       return {
         content: [{ type: "text", text: `\u5DF2\u66F4\u65B0 STATUS.md\uFF08${res.updatedAt}\uFF09` }],
         structuredContent: { statusUpdate: res, activeProject: overview }
+      };
+    }
+  );
+  server2.registerTool(
+    "extract_parts_from_outline",
+    {
+      title: "\u4ECE\u5927\u7EB2\u81EA\u52A8\u8BC6\u522B\u5206\u7F16\u4E0E\u5F52\u5C5E\u7AE0\u8282",
+      description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u89E3\u6790 outline.md \u4E2D\u7684\u7F16/\u90E8\u7ED3\u6784\u5E76\u5339\u914D drafts/ \u7AE0\u8282\uFF0C\u540C\u65F6\u4FDD\u7559\u5DF2\u6709\u7F16\u5BFC\u8BED lead\uFF1B\u53EF\u9009\u81EA\u52A8\u4FDD\u5B58\u81F3 book-meta.json",
+      inputSchema: {
+        project_dir: z4.string(),
+        save: z4.boolean().optional()
+      },
+      _meta: { ui: { visibility: ["app"] } }
+    },
+    async ({ project_dir, save }) => {
+      const resolved = path15.resolve(project_dir);
+      if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+      const extracted = await extractPartsFromOutline(resolved);
+      const shouldSave = save !== false && extracted.parts.length > 0;
+      if (shouldSave) {
+        const cleanParts = extracted.parts.map((pt) => {
+          const lead = normalizePartLead(pt.lead);
+          return lead && lead.length > 0 ? { title: pt.title.trim(), chapters: pt.chapters, lead } : { title: pt.title.trim(), chapters: pt.chapters };
+        });
+        await saveBookMeta(resolved, { parts: cleanParts });
+      }
+      const overview = await buildProjectOverview(resolved);
+      return {
+        content: [
+          {
+            type: "text",
+            text: extracted.hasOutline ? `\u5DF2\u4ECE\u5927\u7EB2\u8BC6\u522B ${extracted.totalParts} \u4E2A\u5206\u7F16\uFF08\u5339\u914D ${extracted.matchedChapters}/${extracted.totalPlannedInParts} \u7AE0\u8282\uFF09${shouldSave ? "\u5E76\u5DF2\u4FDD\u5B58" : ""}` : "\u672A\u5728\u9879\u76EE\u6839\u76EE\u5F55\u53D1\u73B0\u6709\u6548\u7684\u5927\u7EB2\u6587\u4EF6\uFF08outline.md\uFF09"
+          }
+        ],
+        structuredContent: {
+          extracted,
+          parts: extracted.parts,
+          saved: shouldSave,
+          activeProject: overview
+        }
+      };
+    }
+  );
+  server2.registerTool(
+    "advance_stage_gate",
+    {
+      title: "\u786E\u8BA4\u9636\u6BB5\u95E8\u7981\u5E76\u63A8\u8FDB\u81F3\u4E0B\u4E00\u9636\u6BB5",
+      description: "\u4EC5\u4F9B UI \u8C03\u7528\uFF1A\u76F4\u63A5\u66F4\u65B0 STATUS.md \u5F53\u524D\u9636\u6BB5\u4E0E\u4E0B\u4E00\u6B65\u81F3\u4E0B\u4E00\u9636\u6BB5\u95E8\u7981",
+      inputSchema: {
+        project_dir: z4.string(),
+        current_stage_id: z4.string().optional()
+      },
+      _meta: { ui: { visibility: ["app"] } }
+    },
+    async ({ project_dir, current_stage_id }) => {
+      const resolved = path15.resolve(project_dir);
+      if (!await isDir(resolved)) throw new Error(`\u9879\u76EE\u76EE\u5F55\u4E0D\u5B58\u5728: ${resolved}`);
+      const gateResult = await advanceStageGate({
+        projectDir: resolved,
+        currentStageId: current_stage_id
+      });
+      const overview = await buildProjectOverview(resolved);
+      return {
+        content: [
+          {
+            type: "text",
+            text: gateResult.alreadyFinal ? `\u9879\u76EE\u5DF2\u5904\u4E8E ${gateResult.stageLabel}` : `\u95E8\u7981\u901A\u8FC7\uFF1AStage ${gateResult.fromStage} \u2192 ${gateResult.stageLabel}`
+          }
+        ],
+        structuredContent: { gateResult, activeProject: overview }
       };
     }
   );

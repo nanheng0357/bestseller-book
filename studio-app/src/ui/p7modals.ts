@@ -108,16 +108,20 @@ export async function startOneClickReleaseMacro() {
   const projDir = state.project.projectDir;
 
   const runPipeline = async () => {
-    const stepsState: Array<{ label: string; status: 'pending' | 'running' | 'ok' | 'fail'; detail: string }> = [
-      { label: '1. 四端全量构建与 DOCX/PDF 验收', status: 'running', detail: '正在生成 DOCX/EPUB/HTML/PDF 并运行结构质检...' },
-      { label: '2. 更新《交付说明.md》', status: 'pending', detail: '等待构建完成' },
-      { label: '3. 打包全书归档 (.zip)', status: 'pending', detail: '等待构建完成' },
+    const stepsState: Array<{ label: string; status: 'pending' | 'running' | 'ok' | 'fail'; detail: string; elapsed?: string }> = [
+      { label: '1. 构建 DOCX 终稿并结构验收', status: 'pending', detail: '等待执行' },
+      { label: '2. 构建 EPUB 电子书并内检', status: 'pending', detail: '等待执行' },
+      { label: '3. 构建精装 HTML 电子书并内检', status: 'pending', detail: '等待执行' },
+      { label: '4. 构建铜金 PDF 并版式验收', status: 'pending', detail: '等待执行' },
+      { label: '5. 生成或更新交付说明', status: 'pending', detail: '等待构建完成' },
+      { label: '6. 打包全书归档 (.zip)', status: 'pending', detail: '等待交付说明完成' },
     ];
 
     const renderProgress = (finished = false) => {
       const hasFail = stepsState.some((s) => s.status === 'fail');
+      const doneCount = stepsState.filter((s) => s.status === 'ok' || s.status === 'fail').length;
       openModal(
-        '一键终极发布流水线',
+        `一键终极发布流水线 (${doneCount}/${stepsState.length})`,
         `
           <div class="preflight-list">
             ${stepsState
@@ -125,9 +129,9 @@ export async function startOneClickReleaseMacro() {
                 const cls = st.status === 'ok' ? 'is-pass' : st.status === 'fail' ? 'is-fail' : st.status === 'running' ? 'is-warn' : '';
                 const bdg =
                   st.status === 'ok'
-                    ? '<span class="badge badge-ok">已完成</span>'
+                    ? `<span class="badge badge-ok">已完成${st.elapsed ? ` · ${st.elapsed}` : ''}</span>`
                     : st.status === 'fail'
-                      ? '<span class="badge badge-err">失败</span>'
+                      ? `<span class="badge badge-err">失败${st.elapsed ? ` · ${st.elapsed}` : ''}</span>`
                       : st.status === 'running'
                         ? '<span class="badge badge-warn">执行中...</span>'
                         : '<span class="badge">排队中</span>';
@@ -143,7 +147,7 @@ export async function startOneClickReleaseMacro() {
               })
               .join('')}
           </div>
-          ${finished ? `<div class="toast" style="margin-top:10px;"><span>${hasFail ? '流水线已完成，部分环节请查看详细日志。' : '全套交付构建、质检、交付说明更新与 ZIP 归档全部完成！'}</span></div>` : ''}
+          ${finished ? `<div class="toast" style="margin-top:10px;"><span>${hasFail ? '流水线已完成，部分环节请查看详细日志。' : '四端构建、质检、交付说明与 ZIP 归档全部完成！'}</span></div>` : ''}
         `,
         finished ? `<button id="btnMacroDone" class="btn btn-primary" type="button">完成并刷新</button>` : '',
       );
@@ -154,55 +158,86 @@ export async function startOneClickReleaseMacro() {
     };
 
     state.buildingTarget = 'macro';
-    renderProgress(false);
+    const cumulativeSteps: BuildResult['steps'] = [];
+    let latestDeliverables = state.registries?.deliverables || [];
+    const f = state.deliverForm;
+    const vt =
+      state.project?.bookMeta?.visualTheme ||
+      state.registries?.defaults.visualTheme ||
+      (f.htmlPreset === 'song' ? 'copper' : f.htmlPreset);
 
     try {
-      const f = state.deliverForm;
-      const vt =
-        state.project?.bookMeta?.visualTheme ||
-        state.registries?.defaults.visualTheme ||
-        (f.htmlPreset === 'song' ? 'copper' : f.htmlPreset);
+      const buildTargets: Array<{ idx: number; target: 'docx' | 'epub' | 'html' | 'pdf'; runningText: string }> = [
+        { idx: 0, target: 'docx', runningText: '正在运行 make_docx.py 与 verify_docx.py...' },
+        { idx: 1, target: 'epub', runningText: '正在运行 make_epub.py 与 verify_ebooks.py...' },
+        { idx: 2, target: 'html', runningText: '正在运行 make_html.py 与 verify_ebooks.py...' },
+        { idx: 3, target: 'pdf', runningText: '正在运行 make_pdf_md.py / XeLaTeX / check.py...' },
+      ];
 
-      const buildRes = await app.callServerTool({
-        name: 'build_deliverable',
-        arguments: {
-          project_dir: projDir,
-          version: state.version,
-          target: 'all',
-          title: f.title.trim(),
-          subtitle: f.subtitle.trim() || undefined,
-          author: f.author.trim() || undefined,
-          slug: f.slug.trim() || undefined,
-          file_prefix: f.filePrefix.trim() || undefined,
-          html_preset: f.htmlPreset,
-          visual_theme: vt,
-          page_size: f.pageSize,
-          cover: f.cover.trim() || undefined,
-          flyleaf_image: f.flyleafImage.trim() || undefined,
-          flyleaf_image_base64: f.flyleafImageBase64 || undefined,
-          flyleaf_image_name: f.flyleafImageName || undefined,
-          flyleaf_caption: f.flyleafCaption.trim() || undefined,
-          strip_cites: f.stripCites,
-          regen_pdf_md: f.regenPdfMd,
-        },
-      });
-      const bsc = buildRes.structuredContent as { buildResult?: BuildResult } | undefined;
-      if (bsc?.buildResult) {
-        state.buildResult = bsc.buildResult;
-        state.deliverForm.flyleafImageBase64 = '';
-        state.deliverForm.flyleafImageName = '';
-        if (state.registries) state.registries.deliverables = bsc.buildResult.deliverables;
-        const okN = bsc.buildResult.steps.filter((s) => s.ok).length;
-        stepsState[0].status = bsc.buildResult.allOk ? 'ok' : 'fail';
-        stepsState[0].detail = `${okN}/${bsc.buildResult.steps.length} 个构建与验收步骤通过`;
-      } else {
-        stepsState[0].status = 'fail';
-        stepsState[0].detail = '未返回构建结果';
+      for (const bt of buildTargets) {
+        stepsState[bt.idx].status = 'running';
+        stepsState[bt.idx].detail = bt.runningText;
+        renderProgress(false);
+        const t0 = Date.now();
+        try {
+          const buildRes = await app.callServerTool({
+            name: 'build_deliverable',
+            arguments: {
+              project_dir: projDir,
+              version: state.version,
+              target: bt.target,
+              title: f.title.trim(),
+              subtitle: f.subtitle.trim() || undefined,
+              author: f.author.trim() || undefined,
+              slug: f.slug.trim() || undefined,
+              file_prefix: f.filePrefix.trim() || undefined,
+              html_preset: f.htmlPreset,
+              visual_theme: vt,
+              page_size: f.pageSize,
+              cover: f.cover.trim() || undefined,
+              flyleaf_image: f.flyleafImage.trim() || undefined,
+              flyleaf_image_base64: f.flyleafImageBase64 || undefined,
+              flyleaf_image_name: f.flyleafImageName || undefined,
+              flyleaf_caption: f.flyleafCaption.trim() || undefined,
+              strip_cites: f.stripCites,
+              regen_pdf_md: f.regenPdfMd,
+            },
+          });
+          stepsState[bt.idx].elapsed = `${((Date.now() - t0) / 1000).toFixed(1)}s`;
+          const bsc = buildRes.structuredContent as { buildResult?: BuildResult } | undefined;
+          if (bsc?.buildResult) {
+            cumulativeSteps.push(...bsc.buildResult.steps);
+            latestDeliverables = bsc.buildResult.deliverables;
+            state.deliverForm.flyleafImageBase64 = '';
+            state.deliverForm.flyleafImageName = '';
+            if (state.registries) state.registries.deliverables = latestDeliverables;
+            const okN = bsc.buildResult.steps.filter((s) => s.ok).length;
+            const primaryOut = bsc.buildResult.steps.find((s) => s.outputPath);
+            const sizeText = primaryOut?.sizeBytes ? ` · ${formatBytes(primaryOut.sizeBytes)}` : '';
+            stepsState[bt.idx].status = bsc.buildResult.allOk ? 'ok' : 'fail';
+            stepsState[bt.idx].detail = `${okN}/${bsc.buildResult.steps.length} 个子步骤通过${sizeText}`;
+          } else {
+            stepsState[bt.idx].status = 'fail';
+            stepsState[bt.idx].detail = '未返回构建结果';
+          }
+        } catch (err) {
+          stepsState[bt.idx].elapsed = `${((Date.now() - t0) / 1000).toFixed(1)}s`;
+          stepsState[bt.idx].status = 'fail';
+          stepsState[bt.idx].detail = err instanceof Error ? err.message : String(err);
+        }
       }
 
-      stepsState[1].status = 'running';
-      stepsState[1].detail = '正在生成或更新 交付说明.md...';
+      state.buildResult = {
+        target: 'all',
+        allOk: cumulativeSteps.length > 0 && cumulativeSteps.every((s) => s.ok),
+        steps: cumulativeSteps,
+        deliverables: latestDeliverables,
+      };
+
+      stepsState[4].status = 'running';
+      stepsState[4].detail = '正在采集真实数据并写入交付说明...';
       renderProgress(false);
+      const tNote = Date.now();
       try {
         const noteRes = await app.callServerTool({
           name: 'generate_delivery_note',
@@ -213,20 +248,24 @@ export async function startOneClickReleaseMacro() {
             slug: f.slug.trim() || undefined,
           },
         });
-        const nsc = noteRes.structuredContent as { activeProject?: ProjectOverview } | undefined;
+        stepsState[4].elapsed = `${((Date.now() - tNote) / 1000).toFixed(1)}s`;
+        const nsc = noteRes.structuredContent as { notePath?: string; activeProject?: ProjectOverview } | undefined;
         if (nsc?.activeProject && state.project?.projectDir === projDir) {
           state.project = nsc.activeProject;
         }
-        stepsState[1].status = 'ok';
-        stepsState[1].detail = '已更新根目录《交付说明.md》';
+        const noteName = nsc?.notePath?.split(/[\\/]/).pop() || '交付说明.md';
+        stepsState[4].status = 'ok';
+        stepsState[4].detail = `已更新根目录《${noteName}》`;
       } catch (e) {
-        stepsState[1].status = 'fail';
-        stepsState[1].detail = e instanceof Error ? e.message : String(e);
+        stepsState[4].elapsed = `${((Date.now() - tNote) / 1000).toFixed(1)}s`;
+        stepsState[4].status = 'fail';
+        stepsState[4].detail = e instanceof Error ? e.message : String(e);
       }
 
-      stepsState[2].status = 'running';
-      stepsState[2].detail = '正在生成全书 ZIP 归档包...';
+      stepsState[5].status = 'running';
+      stepsState[5].detail = '正在生成全书 ZIP 归档包...';
       renderProgress(false);
+      const tZip = Date.now();
       try {
         const zipRes = await app.callServerTool({
           name: 'export_project_archive',
@@ -235,21 +274,19 @@ export async function startOneClickReleaseMacro() {
             file_prefix: f.filePrefix.trim() || undefined,
           },
         });
+        stepsState[5].elapsed = `${((Date.now() - tZip) / 1000).toFixed(1)}s`;
         const zsc = zipRes.structuredContent as { archive?: { fileName?: string; fileCount?: number; sizeBytes?: number } } | undefined;
         const ar = zsc?.archive;
-        stepsState[2].status = 'ok';
-        stepsState[2].detail = `已生成 ${ar?.fileName || 'archive.zip'}（${ar?.fileCount ?? 0} 个文件，${formatBytes(ar?.sizeBytes)}）`;
+        stepsState[5].status = 'ok';
+        stepsState[5].detail = `已生成 ${ar?.fileName || 'archive.zip'}（${ar?.fileCount ?? 0} 个文件，${formatBytes(ar?.sizeBytes)}）`;
       } catch (e) {
-        stepsState[2].status = 'fail';
-        stepsState[2].detail = e instanceof Error ? e.message : String(e);
+        stepsState[5].elapsed = `${((Date.now() - tZip) / 1000).toFixed(1)}s`;
+        stepsState[5].status = 'fail';
+        stepsState[5].detail = e instanceof Error ? e.message : String(e);
       }
 
       renderProgress(true);
       showBanner('终极发布流水线执行完成！');
-    } catch (err) {
-      stepsState[0].status = 'fail';
-      stepsState[0].detail = err instanceof Error ? err.message : String(err);
-      renderProgress(true);
     } finally {
       state.buildingTarget = null;
       await actions.fetchRegistries(false);
