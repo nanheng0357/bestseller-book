@@ -8,6 +8,7 @@ import {
   loadBookMeta,
   parseBookSourceFrontMatter,
   parseStatusMarkdown,
+  saveBookMeta,
   toPortableBookSourcePath,
 } from '../metadata.js';
 import { cleanUnusedImages, composeFiguresOverview, optimizeProjectImages, renderQuoteCard, renderSvgFigure, uploadVisualImage } from '../p6tools.js';
@@ -147,7 +148,7 @@ export function registerVisualTools(server: McpServer) {
               title: (frontMeta.title || statusParsed.project || path.basename(resolved)).replace(/^[《「]|[》」]$/g, '').trim(),
               subtitle: frontMeta.subtitle || '',
               author: frontMeta.author || statusParsed.author || bookMeta.author || '',
-              cover: frontMeta.cover || '',
+              cover: frontMeta.cover || bookMeta.cover || '',
             },
           },
         },
@@ -249,22 +250,31 @@ export function registerVisualTools(server: McpServer) {
     },
     async ({ project_dir, cover }) => {
       const resolved = path.resolve(project_dir);
+      const cleanCover = cover?.trim() || '';
+      const portableCover = cleanCover ? toPortableBookSourcePath(resolved, cleanCover) : '';
+      await saveBookMeta(resolved, { cover: portableCover });
+
       const bookSourcePath = path.join(resolved, 'book_source.md');
       if (!(await exists(bookSourcePath))) {
-        throw new Error('当前项目尚未生成 book_source.md，请先在 Stage 6 生成排版源 Markdown 后再写入，或直接在交付中心传参构建。');
+        return {
+          content: [{ type: 'text', text: '已保存封面配置至 book-meta.json（后续生成 book_source.md 时将自动同步）' }],
+          structuredContent: { saved: true, savedToBookSource: false },
+        };
       }
 
       const raw = await fs.readFile(bookSourcePath, 'utf8');
       const fmMatch = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
       if (!fmMatch) {
-        throw new Error('book_source.md 缺少 YAML Front Matter (--- ... ---)，无法自动更新封面字段。');
+        return {
+          content: [{ type: 'text', text: '已保存封面配置至 book-meta.json（book_source.md 缺少 YAML Front Matter，已跳过写回）' }],
+          structuredContent: { saved: true, savedToBookSource: false },
+        };
       }
 
-      const cleanCover = cover?.trim();
       const lines = fmMatch[2].split(/\r?\n/).filter((l) => !/^(cover_art|cover_accent|selling_points|cover_layout)\s*:/.test(l));
       const idx = lines.findIndex((l) => /^cover\s*:/.test(l));
-      if (cleanCover) {
-        const lineText = `cover: ${toPortableBookSourcePath(resolved, cleanCover)}`;
+      if (portableCover) {
+        const lineText = `cover: ${portableCover}`;
         if (idx >= 0) lines[idx] = lineText;
         else lines.push(lineText);
       } else if (idx >= 0) {
@@ -274,8 +284,8 @@ export function registerVisualTools(server: McpServer) {
       const nextContent = fmMatch[1] + lines.join('\n') + fmMatch[3] + raw.slice(fmMatch[0].length);
       await fs.writeFile(bookSourcePath, nextContent, 'utf8');
       return {
-        content: [{ type: 'text', text: '已保存封面配置至 book_source.md' }],
-        structuredContent: { saved: true },
+        content: [{ type: 'text', text: '已保存封面配置至 book-meta.json 与 book_source.md' }],
+        structuredContent: { saved: true, savedToBookSource: true },
       };
     },
   );

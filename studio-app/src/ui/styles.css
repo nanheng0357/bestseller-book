@@ -2279,3 +2279,17 @@ table.reg-table tr:last-child td { border-bottom: 0; }
   gap: 6px;
   margin-top: 8px;
 }
+.cover-feedback-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--bg-card-soft);
+  box-shadow: var(--shadow-recess);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.redraw-panel {
+  border-color: rgba(200, 118, 62, 0.25);
+  background: linear-gradient(180deg, #fffdf9 0%, #faf2e6 100%);
+}

@@ -162,6 +162,7 @@ export interface BookMeta {
   title?: string;
   subtitle?: string;
   author?: string;
+  cover?: string;
   flyleafImage?: string;
   flyleafCaption?: string;
   parts?: BookPart[];

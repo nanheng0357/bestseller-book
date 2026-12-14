@@ -253,10 +253,26 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
     await h.waitFor(
       `(doc) => {
         const opts = Array.from(doc.querySelectorAll('#insTargetSec option'));
+        return opts.some((o) => o.textContent.includes('第一节 核心机制')) && doc.querySelector('#imgRedrawFeedback') !== null && doc.querySelector('#btnImgFreshRedraw') !== null;
+      }`,
+      8000,
+      'chapter sections & single-image redraw panel loaded',
+    );
+    await h.fill('#imgRedrawFeedback', '去掉多余边框，改画极简概念图案。');
+    await h.click('#btnImgRefineRedraw');
+    await h.waitFor(`(doc) => doc.querySelector('#modalBackdrop').classList.contains('hidden')`, 5000, 'redraw prompt dispatched');
+    const msgsAfterRedraw = await h.evalHost('window.__sentMessages');
+    assert.ok(JSON.stringify(msgsAfterRedraw[msgsAfterRedraw.length - 1]).includes('极简概念图案'));
+
+    // 重新点开预览并插入到章节
+    await h.click('[data-preview-img="0"]');
+    await h.waitFor(
+      `(doc) => {
+        const opts = Array.from(doc.querySelectorAll('#insTargetSec option'));
         return opts.some((o) => o.textContent.includes('第一节 核心机制'));
       }`,
       8000,
-      'chapter sections loaded',
+      'chapter sections reloaded for insert',
     );
     await h.select('#insMode', 'after_heading');
     await h.click('#btnDoInsertFig');
@@ -264,11 +280,16 @@ test('Real browser CDP + MCP Host UI end-to-end regression suite', async (t) => 
     const ch1AfterFig = await fs.readFile(path.join(bookDir, 'drafts', '01-第一章-闭环方法.md'), 'utf8');
     assert.ok(ch1AfterFig.includes('![diagram](figs/diagram.png)'));
 
-    // 6b. Batch 1: 双引擎配图设计器弹窗 + 总览对比图弹窗 + 分编编导语保存
+    // 6b. 自由封面生成区（无预设锁定）+ 智能双引擎配图设计器弹窗 + 总览对比图弹窗 + 分编编导语保存
+    const coverPresetBtns = await h.evalInStudio(`(doc) => doc.querySelectorAll('[data-style-preset]').length`);
+    assert.equal(coverPresetBtns, 0, 'hardcoded cover presets removed');
+    const hasCoverFeedback = await h.evalInStudio(`(doc) => Boolean(doc.querySelector('#visCoverFeedback') && doc.querySelector('#btnGenCoverFull'))`);
+    assert.equal(hasCoverFeedback, true);
+
     await h.click('[data-gen-chap-fig="0"]');
-    await h.waitFor(`(doc) => doc.querySelector('#figEngineSel')?.value === 'svg' && doc.querySelectorAll('#figArchetypeSel option').length === 6`, 5000, 'dual engine fig modal');
-    await h.click('#figPromptCancel');
-    await h.waitFor(`(doc) => doc.querySelector('#modalBackdrop').classList.contains('hidden')`, 5000, 'fig modal closed');
+    await h.waitFor(`(doc) => doc.querySelector('#figEngineSel')?.value === 'auto' && doc.querySelectorAll('#figArchetypeSel option').length === 7`, 5000, 'smart auto dual-engine fig modal');
+    await h.click('#figPromptSend');
+    await h.waitFor(`(doc) => doc.querySelector('#modalBackdrop').classList.contains('hidden')`, 5000, 'smart fig prompt dispatched cleanly even when fields empty');
 
     await h.click('#btnComposeOverview');
     await h.waitFor(`(doc) => doc.querySelector('#btnOvClose') !== null`, 15000, 'overview modal');

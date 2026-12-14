@@ -670,6 +670,7 @@ async function saveBookMeta(projectDir, patch) {
     title: patch.title !== void 0 ? patch.title.trim() : prev.title || "",
     subtitle: patch.subtitle !== void 0 ? patch.subtitle.trim() : prev.subtitle || "",
     author: patch.author !== void 0 ? patch.author.trim() : prev.author || "",
+    cover: patch.cover !== void 0 ? patch.cover.trim() : prev.cover || "",
     flyleafImage: patch.flyleafImage !== void 0 ? patch.flyleafImage.trim() : prev.flyleafImage || "",
     flyleafCaption: patch.flyleafCaption !== void 0 ? patch.flyleafCaption.trim() : prev.flyleafCaption || "",
     parts: cleanParts,
@@ -1160,10 +1161,16 @@ async function buildProjectOverview(projectDir) {
   );
   const figsDir = path4.join(draftsDir, "figs");
   let figCount = 0;
+  const figSigParts = [];
   if (await isDir(figsDir)) {
-    const figFiles = await fs4.readdir(figsDir);
-    figCount = figFiles.filter((f) => /\.(png|jpe?g|webp|svg)$/i.test(f)).length;
+    const figFiles = (await fs4.readdir(figsDir)).filter((f) => /\.(png|jpe?g|webp|svg)$/i.test(f)).sort();
+    figCount = figFiles.length;
+    for (const f of figFiles) {
+      const st = await fs4.stat(path4.join(figsDir, f)).catch(() => null);
+      if (st) figSigParts.push(`${f}:${st.size}:${Math.round(st.mtimeMs)}`);
+    }
   }
+  const figsSig = figSigParts.join("|");
   const wordlists = {
     terms: await countWordlistEntries(path4.join(resolved, "terms.txt")),
     banned: await countWordlistEntries(path4.join(resolved, "banned.txt")),
@@ -1264,6 +1271,7 @@ async function buildProjectOverview(projectDir) {
       illustratedChapters: chapters.filter((c) => c.imageCount > 0).length,
       totalChars,
       figCount,
+      figsSig,
       todoChapters: chapters.filter((c) => c.hasTodoMark).length
     },
     chapters,
@@ -6475,7 +6483,7 @@ function registerVisualTools(server2) {
               title: (frontMeta.title || statusParsed.project || path17.basename(resolved)).replace(/^[《「]|[》」]$/g, "").trim(),
               subtitle: frontMeta.subtitle || "",
               author: frontMeta.author || statusParsed.author || bookMeta.author || "",
-              cover: frontMeta.cover || ""
+              cover: frontMeta.cover || bookMeta.cover || ""
             }
           }
         }
@@ -6573,20 +6581,28 @@ function registerVisualTools(server2) {
     },
     async ({ project_dir, cover }) => {
       const resolved = path17.resolve(project_dir);
+      const cleanCover = cover?.trim() || "";
+      const portableCover = cleanCover ? toPortableBookSourcePath(resolved, cleanCover) : "";
+      await saveBookMeta(resolved, { cover: portableCover });
       const bookSourcePath = path17.join(resolved, "book_source.md");
       if (!await exists(bookSourcePath)) {
-        throw new Error("\u5F53\u524D\u9879\u76EE\u5C1A\u672A\u751F\u6210 book_source.md\uFF0C\u8BF7\u5148\u5728 Stage 6 \u751F\u6210\u6392\u7248\u6E90 Markdown \u540E\u518D\u5199\u5165\uFF0C\u6216\u76F4\u63A5\u5728\u4EA4\u4ED8\u4E2D\u5FC3\u4F20\u53C2\u6784\u5EFA\u3002");
+        return {
+          content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u5C01\u9762\u914D\u7F6E\u81F3 book-meta.json\uFF08\u540E\u7EED\u751F\u6210 book_source.md \u65F6\u5C06\u81EA\u52A8\u540C\u6B65\uFF09" }],
+          structuredContent: { saved: true, savedToBookSource: false }
+        };
       }
       const raw = await fs17.readFile(bookSourcePath, "utf8");
       const fmMatch = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
       if (!fmMatch) {
-        throw new Error("book_source.md \u7F3A\u5C11 YAML Front Matter (--- ... ---)\uFF0C\u65E0\u6CD5\u81EA\u52A8\u66F4\u65B0\u5C01\u9762\u5B57\u6BB5\u3002");
+        return {
+          content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u5C01\u9762\u914D\u7F6E\u81F3 book-meta.json\uFF08book_source.md \u7F3A\u5C11 YAML Front Matter\uFF0C\u5DF2\u8DF3\u8FC7\u5199\u56DE\uFF09" }],
+          structuredContent: { saved: true, savedToBookSource: false }
+        };
       }
-      const cleanCover = cover?.trim();
       const lines = fmMatch[2].split(/\r?\n/).filter((l) => !/^(cover_art|cover_accent|selling_points|cover_layout)\s*:/.test(l));
       const idx = lines.findIndex((l) => /^cover\s*:/.test(l));
-      if (cleanCover) {
-        const lineText = `cover: ${toPortableBookSourcePath(resolved, cleanCover)}`;
+      if (portableCover) {
+        const lineText = `cover: ${portableCover}`;
         if (idx >= 0) lines[idx] = lineText;
         else lines.push(lineText);
       } else if (idx >= 0) {
@@ -6595,8 +6611,8 @@ function registerVisualTools(server2) {
       const nextContent = fmMatch[1] + lines.join("\n") + fmMatch[3] + raw.slice(fmMatch[0].length);
       await fs17.writeFile(bookSourcePath, nextContent, "utf8");
       return {
-        content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u5C01\u9762\u914D\u7F6E\u81F3 book_source.md" }],
-        structuredContent: { saved: true }
+        content: [{ type: "text", text: "\u5DF2\u4FDD\u5B58\u5C01\u9762\u914D\u7F6E\u81F3 book-meta.json \u4E0E book_source.md" }],
+        structuredContent: { saved: true, savedToBookSource: true }
       };
     }
   );

@@ -427,10 +427,16 @@ export async function buildProjectOverview(projectDir: string) {
 
   const figsDir = path.join(draftsDir, 'figs');
   let figCount = 0;
+  const figSigParts: string[] = [];
   if (await isDir(figsDir)) {
-    const figFiles = await fs.readdir(figsDir);
-    figCount = figFiles.filter((f) => /\.(png|jpe?g|webp|svg)$/i.test(f)).length;
+    const figFiles = (await fs.readdir(figsDir)).filter((f) => /\.(png|jpe?g|webp|svg)$/i.test(f)).sort();
+    figCount = figFiles.length;
+    for (const f of figFiles) {
+      const st = await fs.stat(path.join(figsDir, f)).catch(() => null);
+      if (st) figSigParts.push(`${f}:${st.size}:${Math.round(st.mtimeMs)}`);
+    }
   }
+  const figsSig = figSigParts.join('|');
 
   const wordlists = {
     terms: await countWordlistEntries(path.join(resolved, 'terms.txt')),
@@ -546,6 +552,7 @@ export async function buildProjectOverview(projectDir: string) {
       illustratedChapters: chapters.filter((c) => c.imageCount > 0).length,
       totalChars,
       figCount,
+      figsSig,
       todoChapters: chapters.filter((c) => c.hasTodoMark).length,
     },
     chapters,

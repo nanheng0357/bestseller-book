@@ -283,6 +283,7 @@ export async function saveBookMeta(projectDir: string, patch: BookMeta) {
     title: patch.title !== undefined ? patch.title.trim() : prev.title || '',
     subtitle: patch.subtitle !== undefined ? patch.subtitle.trim() : prev.subtitle || '',
     author: patch.author !== undefined ? patch.author.trim() : prev.author || '',
+    cover: patch.cover !== undefined ? patch.cover.trim() : prev.cover || '',
     flyleafImage: patch.flyleafImage !== undefined ? patch.flyleafImage.trim() : prev.flyleafImage || '',
     flyleafCaption: patch.flyleafCaption !== undefined ? patch.flyleafCaption.trim() : prev.flyleafCaption || '',
     parts: cleanParts,

@@ -60,6 +60,7 @@ export interface BookMeta {
   title?: string;
   subtitle?: string;
   author?: string;
+  cover?: string;
   flyleafImage?: string;
   flyleafCaption?: string;
   parts?: BookPart[];
@@ -211,6 +212,7 @@ export interface ProjectOverview {
     illustratedChapters?: number;
     totalChars: number;
     figCount: number;
+    figsSig?: string;
     todoChapters: number;
   };
   chapters: ChapterInfo[];

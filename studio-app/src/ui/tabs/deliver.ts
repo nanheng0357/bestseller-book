@@ -411,14 +411,7 @@ export function renderDeliverTab() {
         warm: 'warm',
         magazine: 'magazine',
       };
-      const coverPresetMap: Record<VisualTheme, 'oriental' | 'architectural' | 'humanist' | 'prism'> = {
-        copper: 'oriental',
-        business: 'architectural',
-        warm: 'humanist',
-        magazine: 'prism',
-      };
       state.deliverForm.htmlPreset = presetMap[th];
-      state.coverForm.stylePreset = coverPresetMap[th];
       if (state.project?.bookMeta) state.project.bookMeta.visualTheme = th;
       if (state.registries) state.registries.defaults.visualTheme = th;
       renderDeliverTab();

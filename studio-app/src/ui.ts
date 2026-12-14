@@ -306,6 +306,7 @@ function computeProjectFingerprint(p: ProjectOverview): string {
     chCount: p.stats.chapterCount,
     briefCount: p.stats.briefCount,
     figCount: p.stats.figCount,
+    figsSig: p.stats.figsSig || '',
     artifacts: p.artifacts,
     stageFiles: p.stageFiles,
     deliverables: (p.deliverables || []).map((d) => `${d.kind}:${d.fileName || ''}:${d.sizeBytes || 0}:${d.mtime || ''}`),

@@ -66,8 +66,8 @@ export const state: {
     cover: string;
     coverAccent: string;
     sellingPoints: string;
-    stylePreset: 'oriental' | 'architectural' | 'humanist' | 'prism';
     coverStyle: string;
+    coverFeedback: string;
   };
   deliverForm: {
     title: string;
@@ -123,8 +123,8 @@ export const state: {
     cover: '',
     coverAccent: '',
     sellingPoints: '',
-    stylePreset: 'architectural',
     coverStyle: '',
+    coverFeedback: '',
   },
   deliverForm: {
     title: '',
@@ -270,8 +270,8 @@ export function resetClientStateToInitial() {
     cover: '',
     coverAccent: '',
     sellingPoints: '',
-    stylePreset: 'architectural',
     coverStyle: '',
+    coverFeedback: '',
   };
   state.deliverForm = {
     title: '',
